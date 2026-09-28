@@ -58,6 +58,9 @@ first join coordinate. The baseline used libcpg commit
 `6f774c18cb7cb498bfff9338f1084860113daaf2` and the Tree-sitter Rust
 frontend. The mixed invalid file is parseable by libcpg but rejected by rustc;
 no successful-compilation facts should be inferred from it.
+An additional direct libcpg run on the exact valid compiler fixture reproduced
+the same `UnknownCopySemantics`, possible move, qualified `UseAfterMove`, and
+byte ranges, so the comparison does not depend on prefix equivalence alone.
 
 ## Compiler acquisition, phase, and observed semantics
 
@@ -82,6 +85,18 @@ pin the API, test broader crate families and failure modes, and report
 incomplete results on compiler failure. It must not parse `--emit=mir`
 output: the Rust Compiler Development Guide describes that text as
 human-oriented and unstable.
+
+Crucially, rows printed inside `after_expansion` are **provisional**: the
+borrow checker and later compilation phases have not yet accepted the crate.
+The callback must return `Compilation::Continue` and the outer process must
+finish successfully before any row can be admitted as compiler-derived
+evidence. A research version returning `Compilation::Stop` exited zero even
+for the `E0382` negative fixture; using that exit as authority would be
+unsound. With `Continue`, the valid fixture exits zero and the mixed invalid
+fixture prints provisional rows but exits 101 with `E0382`. A production
+provider must keep rows uncommitted until the complete pinned compilation
+unit succeeds, then atomically publish them with its source/configuration
+identity. No partial stdout stream or callback-local success flag suffices.
 
 These are generic, pre-monomorphization body facts. In
 `duplicate_bounded<T: Copy>`, both uses of the `T` parameter are `Copy`;
@@ -195,7 +210,7 @@ impl Callbacks for FactProbe {
                 }
             }
         }
-        Compilation::Stop
+        Compilation::Continue
     }
 }
 
@@ -213,10 +228,10 @@ rustup run nightly-2026-09-03 ./typed_probe --crate-type lib --edition 2024 --em
 ```
 
 The `rustup run` wrapper supplies the pinned compiler's shared-library path.
-Two repeated runs yielded identical 4,327-byte probe output. The decisive
+Two repeated full-compilation runs yielded identical 4,327-byte probe output. The decisive
 rows had `copy_after_bind` `copy _1` at `[240,246)` and `[265,271)`,
 and `move_once` `move _1` at `[359,365)`. On this tiny fixture, a
-resource-scoped run measured 0.02 s wall time and 81,068 KiB maximum resident
+resource-scoped full-compilation run measured 0.03 s wall time and 91,520 KiB maximum resident
 set; these numbers are observations, not production sizing guarantees.
 
 The separate invalid negative control is:
@@ -235,6 +250,8 @@ Its moved-again use must remain a compiler error. The mixed baseline fixture
 placed the corresponding move and use at `[377,383)` and `[402,408)`;
 rustc's JSON `E0382` spans matched both. A diagnostic-only provider would
 miss valid `Copy` sites and therefore cannot replace the typed relation.
+The same full-compilation probe emits provisional `Move` rows at those spans
+and then exits nonzero; its rows must be discarded as authoritative output.
 
 ## Placement, resource, and trust consequences
 
@@ -266,6 +283,14 @@ Therefore this result authorizes a narrow authority/compatibility decision
 and later site-fact vertical slice, not a general Rust semantic-fact schema
 or an exact borrow-checker claim. The independent pgmcp auditor gate must
 review this result before dependent tasks proceed.
+
+There is a downstream planning inconsistency to resolve explicitly in pgmcp:
+the demonstrated first query needs place-transfer extraction and
+reconciliation, while the current first-precision-slice task text names only
+MIR control-flow facts and their reconciliation. The existing broad consumer
+inventory also waits for unrelated fact families. This feasibility result
+does not silently amend those dependencies or authorize implementation under
+the wrong consumer contract.
 
 ## Sources
 
