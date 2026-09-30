@@ -334,10 +334,40 @@ pub fn encode(
     if a.sources.len() != 1 || trusted_sources.len() != 1 {
         return Err(Error::UnsupportedSchema);
     }
+    // Preflight *actual* caller-owned sizes before comparisons, scans, hashes, or
+    // allocation. A forged declaration must not make a huge trusted blob cheap.
+    cap(a.inputs.len(), limits.inputs, "inputs")?;
     cap(a.sources.len(), limits.sources, "sources")?;
     cap(a.bodies.len(), limits.bodies, "bodies")?;
+    cap(a.sites.len(), limits.sites, "sites")?;
     cap(a.ledgers.len(), limits.bodies, "ledgers")?;
     cap(a.extensions.len(), limits.extensions, "extensions")?;
+    for input in &a.inputs {
+        validate_input(input, limits)?;
+    }
+    for source in &a.sources {
+        cap(source.path_label.len(), limits.label_bytes, "source label")?;
+        let declared = usize::try_from(source.byte_length).map_err(|_| Error::Overflow)?;
+        cap(declared, limits.total_source_bytes, "total source bytes")?;
+    }
+    let trusted = &trusted_sources[0];
+    cap(trusted.path_label.len(), limits.label_bytes, "source label")?;
+    cap(
+        trusted.bytes.len(),
+        limits.total_source_bytes,
+        "total source bytes",
+    )?;
+    if trusted.bytes.len()
+        != usize::try_from(a.sources[0].byte_length).map_err(|_| Error::Overflow)?
+    {
+        return Err(Error::SourceMismatch);
+    }
+    for body in &a.bodies {
+        cap(body.diagnostic_name.len(), limits.label_bytes, "body label")?;
+    }
+    for extension in &a.extensions {
+        cap(extension.payload.len(), limits.extension_bytes, "extension")?;
+    }
     if a.minor == 0 && !a.extensions.is_empty() {
         return Err(Error::UnsupportedSchema);
     }

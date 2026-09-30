@@ -407,6 +407,63 @@ fn source_identity_inputs_caps_and_forgery() {
 }
 
 #[test]
+fn encoder_preflights_actual_lengths_before_sorting_or_source_scan() {
+    let (_, a, src) = independent_golden();
+    let mut small = limits();
+    small.inputs = a.inputs.len() - 1;
+    assert_eq!(
+        encode(&a, std::slice::from_ref(&src), &small),
+        Err(Error::Limit("inputs"))
+    );
+    let mut oversized = a.clone();
+    oversized
+        .inputs
+        .iter_mut()
+        .find(|i| i.kind == 10)
+        .unwrap()
+        .value = vec![b'a'; 1_000];
+    small = limits();
+    small.value_bytes = 100;
+    assert_eq!(
+        encode(&oversized, std::slice::from_ref(&src), &small),
+        Err(Error::Limit("input value"))
+    );
+    let mut oversized = a.clone();
+    oversized.bodies[0].diagnostic_name = "x".repeat(1_000);
+    small = limits();
+    small.label_bytes = 100;
+    assert_eq!(
+        encode(&oversized, std::slice::from_ref(&src), &small),
+        Err(Error::Limit("body label"))
+    );
+    let mut oversized = a.clone();
+    oversized.minor = 1;
+    oversized.extensions.push(Extension {
+        tag: 0x8001,
+        payload: vec![7; 1_000],
+    });
+    small = limits();
+    small.extension_bytes = 100;
+    assert_eq!(
+        encode(&oversized, std::slice::from_ref(&src), &small),
+        Err(Error::Limit("extension"))
+    );
+    let mut oversized_source = src.clone();
+    oversized_source.bytes = vec![b'\r'; 100_000];
+    small = limits();
+    small.total_source_bytes = 300;
+    assert_eq!(
+        encode(&a, &[oversized_source], &small),
+        Err(Error::Limit("total source bytes"))
+    );
+    small.total_source_bytes = 299;
+    assert_eq!(
+        encode(&a, std::slice::from_ref(&src), &small),
+        Err(Error::Limit("total source bytes"))
+    );
+}
+
+#[test]
 fn semantic_frame_tampering_and_source_profile() {
     let (golden, mut a, src) = independent_golden();
     let mut bad = golden.clone();
@@ -446,6 +503,166 @@ fn semantic_frame_tampering_and_source_profile() {
     let mut bom = src;
     bom.bytes[0..3].copy_from_slice(&[0xef, 0xbb, 0xbf]);
     assert_eq!(encode(&a, &[bom], &limits()), Err(Error::UnsupportedSchema));
+    let mut non_utf8 = source();
+    non_utf8.bytes[0] = 0xff;
+    assert_eq!(
+        encode(&a, &[non_utf8], &limits()),
+        Err(Error::UnsupportedSchema)
+    );
+}
+
+#[test]
+fn malformed_lengths_flags_enums_labels_and_registry_fail_closed() {
+    let (golden, a, src) = independent_golden();
+    let mut bad = golden.clone();
+    bad[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(
+        decode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::Truncated)
+    );
+    let mut bad = golden.clone();
+    bad[100..104].copy_from_slice(&u32::MAX.to_le_bytes()); // first frame payload length
+    recalc_payload_hash(&mut bad);
+    assert_eq!(
+        decode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::Truncated)
+    );
+    let mut bad = golden.clone();
+    bad[98] = 0; // known INPUT required bit removed
+    recalc_payload_hash(&mut bad);
+    assert_eq!(
+        decode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::UnsupportedSchema)
+    );
+    let mut bad = golden.clone();
+    let site = frame_offset(&bad, 4);
+    bad[site + 8 + 41] = 3; // unknown relation code
+    recalc_payload_hash(&mut bad);
+    assert!(decode(&bad, std::slice::from_ref(&src), &limits()).is_err());
+    let mut bad = golden.clone();
+    let source_frame = frame_offset(&bad, 2);
+    bad[source_frame + 8 + 49] = 0xff; // invalid UTF-8 path label
+    recalc_payload_hash(&mut bad);
+    assert_eq!(
+        decode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::Malformed("non-UTF8 string"))
+    );
+    let mut missing = a.clone();
+    missing.inputs.retain(|i| i.kind != 14);
+    assert_eq!(
+        encode(&missing, std::slice::from_ref(&src), &limits()),
+        Err(Error::Malformed("missing singleton"))
+    );
+    let mut wrong = a;
+    wrong.inputs.iter_mut().find(|i| i.kind == 1).unwrap().value = vec![2];
+    assert_eq!(
+        encode(&wrong, &[src], &limits()),
+        Err(Error::UnsupportedSchema)
+    );
+}
+
+#[test]
+fn terminal_commit_and_ledger_mutations_fail_closed() {
+    let (golden, a, src) = independent_golden();
+    let commit = frame_offset(&golden, 6);
+    for offset in [64_usize, 68, 70, 72, 80, 88, 96, 104, 112, 120] {
+        let mut bad = golden.clone();
+        bad[commit + 8 + offset] ^= 1;
+        recalc_payload_hash(&mut bad);
+        assert_eq!(
+            decode(&bad, std::slice::from_ref(&src), &limits()),
+            Err(Error::Incomplete),
+            "commit offset {offset}"
+        );
+    }
+    let mut missing = a.clone();
+    missing.ledgers.clear();
+    assert_eq!(
+        encode(&missing, std::slice::from_ref(&src), &limits()),
+        Err(Error::Incomplete)
+    );
+    let mut duplicate = a.clone();
+    duplicate.ledgers.push(duplicate.ledgers[0].clone());
+    assert_eq!(
+        encode(&duplicate, std::slice::from_ref(&src), &limits()),
+        Err(Error::Incomplete)
+    );
+    let mut bad = golden;
+    let ledger = frame_offset(&bad, 5);
+    bad[ledger + 8 + 6] = 2; // status Incomplete inside a Complete artifact
+    recalc_payload_hash(&mut bad);
+    assert_eq!(decode(&bad, &[src], &limits()), Err(Error::Incomplete));
+}
+
+#[test]
+fn duplicate_keys_and_optional_extension_order_are_rejected() {
+    let (_, a, src) = independent_golden();
+    let mut bad = a.clone();
+    bad.bodies.push(Body {
+        id: 0,
+        opaque_def_path_hash: [0xcc; 16],
+        diagnostic_name: "h".into(),
+    });
+    assert_eq!(
+        encode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::Malformed("duplicate ID"))
+    );
+    let mut bad = a.clone();
+    bad.bodies.push(Body {
+        id: 2,
+        opaque_def_path_hash: [0xbb; 16],
+        diagnostic_name: "other".into(),
+    });
+    assert_eq!(
+        encode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::Malformed("duplicate body key"))
+    );
+    let mut bad = a.clone();
+    bad.sources.push(bad.sources[0].clone());
+    assert_eq!(
+        encode(&bad, std::slice::from_ref(&src), &limits()),
+        Err(Error::UnsupportedSchema)
+    );
+    let mut ext = a;
+    ext.minor = 1;
+    ext.extensions.push(Extension {
+        tag: 0x8000,
+        payload: vec![1],
+    });
+    ext.extensions.push(Extension {
+        tag: 0x8001,
+        payload: vec![2],
+    });
+    let canonical = encode(&ext, std::slice::from_ref(&src), &limits()).unwrap();
+    let mut reversed = ext.clone();
+    reversed.extensions.reverse();
+    assert_eq!(
+        encode(&reversed, std::slice::from_ref(&src), &limits()).unwrap(),
+        canonical
+    );
+    let mut wrong = canonical.clone();
+    let first = frame_offset(&wrong, 0x8000);
+    let second = frame_offset(&wrong, 0x8001);
+    let saved = wrong[first..first + 9].to_vec();
+    let other = wrong[second..second + 9].to_vec();
+    wrong[first..first + 9].copy_from_slice(&other);
+    wrong[second..second + 9].copy_from_slice(&saved);
+    recalc_payload_hash(&mut wrong);
+    assert_eq!(
+        decode(&wrong, std::slice::from_ref(&src), &limits()),
+        Err(Error::NonCanonical)
+    );
+    ext.extensions.push(ext.extensions[0].clone());
+    assert_eq!(
+        encode(&ext, std::slice::from_ref(&src), &limits()),
+        Err(Error::Malformed("duplicate extension"))
+    );
+    let mut small = limits();
+    small.extensions = 1;
+    assert_eq!(
+        decode(&canonical, &[src], &small),
+        Err(Error::Limit("extensions"))
+    );
 }
 
 #[test]
@@ -458,7 +675,7 @@ fn numeric_site_sort_and_multi_body_ledger() {
     });
     a.sites[0].basic_block = 256;
     a.sites.push(Site {
-        body_id: 72,
+        body_id: 0,
         basic_block: 1,
         statement_index: 0,
         operand_index: 0,
@@ -468,17 +685,20 @@ fn numeric_site_sort_and_multi_body_ledger() {
         end_byte: 11,
         relation: 2,
     });
+    a.ledgers[0].visited_eligible = 2;
+    a.ledgers[0].emitted_rows = 2;
     a.ledgers.push(Ledger {
         body_id: 72,
-        visited_eligible: 1,
-        emitted_rows: 1,
+        visited_eligible: 0,
+        emitted_rows: 0,
         excluded_scanned_use_sites: 3,
     });
     let bytes = encode(&a, std::slice::from_ref(&src), &limits()).unwrap();
     let decoded = decode(&bytes, std::slice::from_ref(&src), &limits()).unwrap();
     assert_eq!(decoded.sites.len(), 2);
-    assert_eq!(decoded.sites[0].body_id, 0); // [aa] sorts before [bb], numeric IDs assigned after sort
+    assert_eq!(decoded.sites[0].body_id, 1); // [aa] sorts before [bb], both sites remain in [bb]
     assert_eq!(decoded.sites[0].basic_block, 1);
+    assert_eq!(decoded.sites[1].basic_block, 256);
     let mut permuted = a;
     permuted.bodies.reverse();
     permuted.sites.reverse();
@@ -519,11 +739,10 @@ fn shallow_stack_encode_decode_error_teardown() {
                 1_000
             );
             let mut bad = bytes;
-            bad[0] = 0;
-            assert_eq!(
-                decode(&bad, &[src], &limits()),
-                Err(Error::UnsupportedSchema)
-            );
+            let commit = frame_offset(&bad, 6);
+            bad[commit + 8 + 72..commit + 8 + 80].copy_from_slice(&2_u64.to_le_bytes());
+            recalc_payload_hash(&mut bad);
+            assert_eq!(decode(&bad, &[src], &limits()), Err(Error::Incomplete));
             assert!(!golden.is_empty());
         })
         .unwrap();
