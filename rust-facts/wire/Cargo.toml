@@ -1,0 +1,11 @@
+[package]
+name = "libcpg-rust-fact-wire"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Bounded, canonical LCPG-RustFacts v1 wire codec"
+
+[workspace]
+
+[dependencies]
+sha2 = "=0.10.9"
