@@ -5,7 +5,7 @@ one-file compiler-query probe on `arch-workstation`. It supplements the
 [initial empirical profile](../README.md), whose original
 [`raw-logs.tar.gz`](../raw-logs.tar.gz) remains intact. The new source and
 host-control run was made from libcpg commit
-`83bbcbb` on `codex/libcpg-rustfacts-t3a1-profile`; the archived manifest
+`c748459` on `codex/libcpg-rustfacts-t3a1-profile`; the archived manifest
 contains its full 40-character commit. Review and verification of the final
 documentation commit are separate pgmcp obligations. This is an isolated
 **development** profile, not an authorization for product/provider execution,
@@ -147,7 +147,7 @@ TLA_JAVA_OPTS='-Xmx2g -XX:+UseParallelGC' tlc -workers 1 \
   -config formal/tla/RustFactsLocalProfile.cfg \
   formal/tla/RustFactsLocalProfile.tla
 coqc formal/rocq/RustFactsLocalProfile.v
-cargo test --offline -j 1 \
+PROPTEST_RNG_SEED=9231 cargo test --offline -j 1 \
   --manifest-path experiments/rustfacts-local-profile/property-tests/Cargo.toml
 shellcheck experiments/rustfacts-local-profile/*.sh
 experiments/rustfacts-local-profile/verify_controls.sh
@@ -155,9 +155,16 @@ experiments/rustfacts-local-profile/verify_controls.sh
 
 | Archive | SHA-256 | What it preserves |
 | --- | --- | --- |
-| [`positive-83bbcbb.tar.gz`](positive-83bbcbb.tar.gz) | `8eb10352706efa768f840a047e6d139794fcabda593f17a7fd0aea7b67b99d79` | Exact positive invocation, per-run effective bounds, zero/zero/zero statuses, body count one and manifest |
-| [`invalid-83bbcbb.tar.gz`](invalid-83bbcbb.tar.gz) | `fea8a357384f65e5cf964f9ccf249616dd53587572e2bd7b743763853c7cea12` | Provisional Built body followed by `E0425`, service 101 and rejection |
-| [`controls-83bbcbb.tar.gz`](controls-83bbcbb.tar.gz) | `37ec6ed5cf1bca194f8d68a85bcb811c6f42b45750c46dda9bf714c18b617e73` | Wrong mode/argv/toolchain, reserve, output/capture overflow, crash and child cleanup logs; links to positive and invalid archives |
+| [`positive-c748459.tar.gz`](positive-c748459.tar.gz) | `2db5d032086f76cd6c7df7ce2fc93c18913255fc48c4fc065a8f7e10ab60d538` | Reconstructable inner and outer argv, full protected-file hashes, effective bounds, zero/zero/zero statuses, one Built body and manifest |
+| [`invalid-c748459.tar.gz`](invalid-c748459.tar.gz) | `8636448b78b3580cda4d2ec4f2f77e2e45dbf9eed4043722251fc62ff3800f43` | Provisional Built body followed by `E0425`, service 101 and rejection |
+| [`controls-c748459.tar.gz`](controls-c748459.tar.gz) | `4eb23d53febd5c65afcb1f132b7c67980703f0d3cfdce033213b15f950894ea6` | Wrong mode/argv/toolchain, 64 KiB stack receipt, reserves, output/capture overflow, crash and child cleanup; links to both qualification archives |
+
+The earlier `83bbcbb` [positive](positive-83bbcbb.tar.gz),
+[invalid](invalid-83bbcbb.tar.gz), and
+[controls](controls-83bbcbb.tar.gz) archives remain as historical evidence
+of the first formalized implementation. They predate the independent
+review's reconstructable-argv and full-worktree-fingerprint repairs and
+are not sufficient for this revision's positive criterion.
 
 The file-output control terminated at signal 25 (`XFSZ`) inside the
 private filesystem. `systemd-run` returned 1; that is a rejected service,
