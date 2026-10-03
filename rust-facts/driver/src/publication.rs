@@ -93,6 +93,10 @@ pub fn may_publish(o: PublicationObservation) -> bool {
         && o.stage_synced
 }
 
+fn replay_complete(exact_bytes: bool, directory_synced: bool) -> bool {
+    exact_bytes && directory_synced
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublicationReason {
     UnsupportedProfile,
@@ -882,8 +886,16 @@ fn publish_record_with_sync(
                 .take((record.len() + 1) as u64)
                 .read_to_end(&mut existing)
                 .map_err(|_| PublicationReason::Collision)?;
-            if existing == record {
-                Ok(PublicationOutcome::Complete(published))
+            let exact_bytes = existing == record;
+            if exact_bytes {
+                // A prior attempt may have renamed successfully but failed
+                // its directory sync. Exact bytes establish identity, not
+                // durability; replay must discharge that obligation anew.
+                if replay_complete(exact_bytes, sync_directory(directory).is_ok()) {
+                    Ok(PublicationOutcome::Complete(published))
+                } else {
+                    Ok(PublicationOutcome::DurabilityUnknown(published))
+                }
             } else {
                 Err(PublicationReason::Collision)
             }
@@ -892,9 +904,11 @@ fn publish_record_with_sync(
     }
 }
 
-/// The only public path to a Complete publication. It requires the verified
-/// T3a1 service cgroup and a private existing output directory. The worker
-/// is this same executable; callers cannot supply an alternative program.
+/// The only public path to a Complete publication. It checks the fixed T3a1
+/// service identity and effective in-process limits, and requires the
+/// externally qualified launcher for lifecycle/network/host-tmp properties.
+/// The output directory must already exist and be private. The worker is this
+/// same executable; callers cannot supply an alternative program.
 /// Invoke from a dedicated, single-threaded, child-free process with a fresh
 /// cancellation token; the supervisor rejects a different process scope.
 pub fn supervise_publication(
@@ -1000,6 +1014,18 @@ mod tests {
                 stage_synced: mask & 64 != 0,
             };
             assert_eq!(may_publish(o), mask == 127);
+        }
+    }
+
+    #[test]
+    fn all_four_formal_replay_gate_combinations_match_conjunction() {
+        for exact in [false, true] {
+            for synced in [false, true] {
+                assert_eq!(replay_complete(exact, synced), exact && synced);
+                if !synced {
+                    assert!(!replay_complete(exact, synced));
+                }
+            }
         }
     }
 
@@ -1137,6 +1163,30 @@ mod tests {
             panic!("visible rename with failed sync must report unknown durability");
         };
         assert_eq!(fs::read(artifact.path()).unwrap(), bytes);
+        let unknown_replay =
+            publish_record_with_sync(directory.path(), &bytes, &CancellationToken::new(), |_| {
+                Err(io::Error::other("injected replay sync failure"))
+            })
+            .unwrap();
+        assert!(matches!(
+            unknown_replay,
+            PublicationOutcome::DurabilityUnknown(_)
+        ));
+        let recovered = publish_record_with_sync(
+            directory.path(),
+            &bytes,
+            &CancellationToken::new(),
+            |path| File::open(path).and_then(|file| file.sync_all()),
+        )
+        .unwrap();
+        assert!(matches!(recovered, PublicationOutcome::Complete(_)));
+        assert!(fs::read_dir(directory.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .as_bytes()
+                .starts_with(STAGE_PREFIX.as_bytes())
+        }));
     }
 
     #[test]

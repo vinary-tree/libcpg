@@ -42,12 +42,19 @@ else full compile succeeded and child reaped #DCFCE7
       This is not filesystem visibility.
     end note
     S -> D: renameat2(RENAME_NOREPLACE)
-    note right of D #E0F2FE
-      The atomic rename is the only
-      Complete-name visibility point.
-    end note
-    S -> D: fsync directory
-    S --> C: Complete or DurabilityUnknown
+    alt new final name created #DCFCE7
+      note right of D #E0F2FE
+        The atomic rename is the only
+        fresh-name visibility point.
+      end note
+      S -> D: fsync directory
+      S --> C: Complete or DurabilityUnknown
+    else exact final bytes already exist #E0F2FE
+      S -> D: compare exact receipt bytes; fsync directory anew
+      S --> C: Complete or DurabilityUnknown
+    else same name, different bytes #FEE2E2
+      S --> C: typed Collision; existing final unchanged
+    end
   end
 end
 C --> O: terminal outcome and verified artifact path, if any

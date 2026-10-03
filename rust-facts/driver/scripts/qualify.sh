@@ -83,7 +83,11 @@ cleanup_formal() {
                 RustFactsPublication.tla RustFactsPublication.cfg \
                 RustFactsPublication.v RustFactsPublication.vo \
                 RustFactsPublication.vok RustFactsPublication.vos \
-                RustFactsPublication.glob .RustFactsPublication.aux; do
+                RustFactsPublication.glob .RustFactsPublication.aux \
+                RustFactsReplay.tla RustFactsReplay.cfg \
+                RustFactsReplay.v RustFactsReplay.vo \
+                RustFactsReplay.vok RustFactsReplay.vos \
+                RustFactsReplay.glob .RustFactsReplay.aux; do
         [[ ! -e "$formal_dir/$file" ]] || rm -f -- "$formal_dir/$file"
     done
     rmdir -- "$formal_dir" 2>/dev/null || true
@@ -98,6 +102,9 @@ cp -- "$worktree/formal/rocq/RustFactsStructural.v" "$formal_dir/"
 cp -- "$worktree/formal/tla/RustFactsPublication.tla" "$formal_dir/"
 cp -- "$worktree/formal/tla/RustFactsPublication.cfg" "$formal_dir/"
 cp -- "$worktree/formal/rocq/RustFactsPublication.v" "$formal_dir/"
+cp -- "$worktree/formal/tla/RustFactsReplay.tla" "$formal_dir/"
+cp -- "$worktree/formal/tla/RustFactsReplay.cfg" "$formal_dir/"
+cp -- "$worktree/formal/rocq/RustFactsReplay.v" "$formal_dir/"
 set +e
 (
     set -e
@@ -105,11 +112,13 @@ set +e
     tlc -config RustFactsSourceAuthority.cfg RustFactsSourceAuthority.tla
     tlc -config RustFactsStructural.cfg RustFactsStructural.tla
     tlc -config RustFactsPublication.cfg RustFactsPublication.tla
+    tlc -config RustFactsReplay.cfg RustFactsReplay.tla
     coqc -Q . RustFacts RustFactsSourceAuthority.v
     coqc -Q . RustFacts RustFactsStructural.v
     coqc -Q . RustFacts RustFactsPublication.v
-    coqchk -silent -Q . RustFacts RustFacts.RustFactsSourceAuthority RustFacts.RustFactsStructural RustFacts.RustFactsPublication
-    printf 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication\n'
+    coqc -Q . RustFacts RustFactsReplay.v
+    coqchk -silent -Q . RustFacts RustFacts.RustFactsSourceAuthority RustFacts.RustFactsStructural RustFacts.RustFactsPublication RustFacts.RustFactsReplay
+    printf 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication RustFactsReplay\n'
 ) > "$log_root/formal.log" 2>&1
 formal_exit=$?
 (
@@ -221,7 +230,7 @@ for mode in test clippy wire cli cli-clippy; do
     printf '%s_PROFILE_GATE_EXIT=%s\n' "$mode" "$gate_exit" >> "$log_root/manifest.txt"
     (( gate_exit == 0 )) || evidence_ok=0
 done
-grep -Fq '18 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
+grep -Fq '19 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '11 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '14 passed; 0 failed' "$log_root/wire.log" || evidence_ok=0
@@ -231,7 +240,8 @@ grep -Fq "Finished \`dev\` profile" "$log_root/cli-clippy.log" || evidence_ok=0
 grep -Fq '1296 distinct states found' "$log_root/formal.log" || evidence_ok=0
 grep -Fq '240 distinct states found' "$log_root/formal.log" || evidence_ok=0
 grep -Fq '56 distinct states found' "$log_root/formal.log" || evidence_ok=0
-grep -Fxq 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication' "$log_root/formal.log" || evidence_ok=0
+grep -Fq '9 distinct states found' "$log_root/formal.log" || evidence_ok=0
+grep -Fxq 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication RustFactsReplay' "$log_root/formal.log" || evidence_ok=0
 grep -Fq 'no open bugs anchored' "$log_root/bug-gate.log" || evidence_ok=0
 printf 'EVIDENCE_OK=%s\n' "$evidence_ok" >> "$log_root/manifest.txt"
 
