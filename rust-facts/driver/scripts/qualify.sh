@@ -230,7 +230,7 @@ for mode in test clippy wire cli cli-clippy; do
     printf '%s_PROFILE_GATE_EXIT=%s\n' "$mode" "$gate_exit" >> "$log_root/manifest.txt"
     (( gate_exit == 0 )) || evidence_ok=0
 done
-grep -Fq '19 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
+grep -Fq '20 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '11 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '14 passed; 0 failed' "$log_root/wire.log" || evidence_ok=0

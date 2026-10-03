@@ -742,6 +742,12 @@ pub fn verify_published(
     trusted: &TrustedSource,
     expected_worker_sha256: [u8; 32],
 ) -> Result<PublishedArtifact, PublicationReason> {
+    let limits = Limits::local_test();
+    if trusted.bytes.len() > limits.total_source_bytes
+        || trusted.path_label.len() > limits.label_bytes
+    {
+        return Err(PublicationReason::OutputLimit);
+    }
     let metadata = fs::symlink_metadata(path).map_err(|_| PublicationReason::WireInvalid)?;
     if !metadata.file_type().is_file()
         || metadata.len() < (RECEIPT_HEADER + 96) as u64
@@ -1027,6 +1033,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn receipt_verifier_preflights_owned_source_before_file_or_hash_work() {
+        let temporary = tempfile::tempdir().unwrap();
+        let absent = temporary.path().join("absent.complete");
+        let limits = Limits::local_test();
+        let oversized_bytes = TrustedSource {
+            path_label: "unit.rs".to_owned(),
+            bytes: vec![0; limits.total_source_bytes + 1],
+        };
+        assert!(matches!(
+            verify_published(&absent, &oversized_bytes, [0; 32]),
+            Err(PublicationReason::OutputLimit)
+        ));
+        let oversized_label = TrustedSource {
+            path_label: "a".repeat(limits.label_bytes + 1),
+            bytes: Vec::new(),
+        };
+        assert!(matches!(
+            verify_published(&absent, &oversized_label, [0; 32]),
+            Err(PublicationReason::OutputLimit)
+        ));
+        let exact_boundary = TrustedSource {
+            path_label: "a".repeat(limits.label_bytes),
+            bytes: vec![0; limits.total_source_bytes],
+        };
+        assert!(matches!(
+            verify_published(&absent, &exact_boundary, [0; 32]),
+            Err(PublicationReason::WireInvalid)
+        ));
     }
 
     proptest! {
