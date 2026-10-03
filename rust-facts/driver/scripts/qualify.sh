@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Exact-clean-commit, losslessly captured T3a4 publication qualification.
+# Exact-clean-commit, losslessly captured T3a5 adversarial qualification.
 set -euo pipefail
 
 (( $# == 0 )) || { printf 'usage: qualify.sh\n' >&2; exit 2; }
 driver_dir=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 worktree=$(git -C "$driver_dir" rev-parse --show-toplevel)
 profile_dir="$worktree/experiments/rustfacts-local-profile"
-[[ $worktree == /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a4-publication ]] || exit 125
+[[ $worktree == /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a5-adversarial ]] || exit 125
 [[ $(hostname) == arch-workstation && $(uname -m) == x86_64 && $(uname -r) == 7.2.8-arch1-2 ]] || exit 125
 [[ $(systemctl --version | head -n 1) == 'systemd 262 (262-1-arch)' ]] || exit 125
 [[ -z $(git -C "$worktree" -c core.fsmonitor=false status --porcelain) ]] || exit 125
 git -C "$worktree" merge-base --is-ancestor cc5a891a8501a7caedf03f12f5480a2b0f32df64 HEAD || exit 125
 git -C "$worktree" merge-base --is-ancestor 6ddee82f9ed57532edf9d8a9f92f5e9bb565836a HEAD || exit 125
 git -C "$worktree" merge-base --is-ancestor 996343ce554f27ff802aaab6bcc6c1375d4654a9 HEAD || exit 125
+git -C "$worktree" merge-base --is-ancestor ea74a3346110ca8ccd695126e5cc964381752233 HEAD || exit 125
 git -C "$worktree" diff --quiet cc5a891a8501a7caedf03f12f5480a2b0f32df64 HEAD -- experiments/rustfacts-local-profile || exit 125
 "$profile_dir/profile_source_check.sh" "$profile_dir" || exit 125
 compiler=/home/dylon/.rustup/toolchains/nightly-2026-09-03-x86_64-unknown-linux-gnu/bin/rustc
@@ -28,6 +29,7 @@ snapshot() {
                 /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a1-profile \
                 /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a2-source \
                 /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a3-structural \
+                /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a4-publication \
                 "$worktree"; do
         [[ -d $path ]] || exit 125
         printf '%s HEAD=%s\n' "$path" "$(git -C "$path" rev-parse HEAD)"
@@ -42,7 +44,7 @@ snapshot() {
 snapshot "$log_root/source-before.txt"
 {
     printf 'PROFILE=libcpg-local-rustc-dev-onefile-v1\n'
-    printf 'TASK=vinary-g5-rustfacts-t3a4-terminal-publication\n'
+    printf 'TASK=vinary-g5-rustfacts-t3a5-adversarial-qualification\n'
     printf 'COMMIT=%s\n' "$(git -C "$worktree" rev-parse HEAD)"
     printf 'HOST=%s\nKERNEL=%s\n' "$(hostname)" "$(uname -r)"
     printf 'SYSTEMD_VERSION=%s\n' "$(systemctl --version | head -n 1)"
@@ -55,7 +57,7 @@ snapshot "$log_root/source-before.txt"
 suffix=$(basename "$log_root" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')
 service_fail=0
 for mode in test clippy wire cli cli-clippy; do
-    unit="libcpg-rustfacts-profile-t3a4-$mode-$suffix"
+    unit="libcpg-rustfacts-profile-t3a5-$mode-$suffix"
     set +e
     "$profile_dir/capture_profile.sh" "$mode" "$unit" wait \
         "$driver_dir/scripts/driver_service.sh" "$mode"
@@ -149,7 +151,7 @@ evidence_ok=1
 for mode in test clippy wire cli cli-clippy; do
     log="$log_root/$mode.log"
     result="$log_root/$mode.result"
-    unit="libcpg-rustfacts-profile-t3a4-$mode-$suffix"
+    unit="libcpg-rustfacts-profile-t3a5-$mode-$suffix"
     mode_ok=1
     [[ -s $log && -s $result && -s "$log_root/$mode.argv0" ]] || mode_ok=0
     cmp -s "$log_root/$mode.argv0" \
@@ -232,9 +234,34 @@ for mode in test clippy wire cli cli-clippy; do
 done
 grep -Fq '20 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '11 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
+grep -Fq '3 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '14 passed; 0 failed' "$log_root/wire.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/cli.log" || evidence_ok=0
+for test_name in \
+    source_aba_keeps_each_owned_snapshot_and_rejects_unadmitted_build_changes \
+    deep_generated_lexical_source_is_captured_and_destroyed_on_64k_stack \
+    site_and_late_compiler_failure_controls_never_form_complete_candidates \
+    zero_eligible_full_compile_has_one_canonical_source_and_complete_body_ledgers \
+    failed_compilation_after_provisional_scan_never_forms_candidate \
+    partial_worker_stream_is_incomplete_and_timeout_kills_descendants \
+    actual_worker_abnormal_exit_is_incomplete; do
+    grep -Fq "$test_name ... ok" "$log_root/test.log" || evidence_ok=0
+done
+for test_name in \
+    malformed_truncated_digest_and_noncanonical_order \
+    duplicate_conflicting_dangling_and_ledger_rejected; do
+    grep -Fq "$test_name ... ok" "$log_root/wire.log" || evidence_ok=0
+done
+for test_name in \
+    successful_full_compile_atomically_publishes_verifiable_receipt \
+    compiler_and_eligibility_failures_never_publish \
+    bounded_timeout_reaps_worker_and_leaves_no_complete_file \
+    sigterm_cancels_before_commit_and_restart_cleans_staging \
+    real_sigkill_then_restart_does_not_promote_provisional_state \
+    actual_output_entry_cap_fails_before_worker_or_complete; do
+    grep -Fq "$test_name ... ok" "$log_root/cli.log" || evidence_ok=0
+done
 grep -Fq "Finished \`dev\` profile" "$log_root/clippy.log" || evidence_ok=0
 grep -Fq "Finished \`dev\` profile" "$log_root/cli-clippy.log" || evidence_ok=0
 grep -Fq '1296 distinct states found' "$log_root/formal.log" || evidence_ok=0

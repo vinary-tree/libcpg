@@ -110,6 +110,11 @@ fn compiler_and_eligibility_failures_never_publish() {
     for (source, expected) in [
         (b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(), "EligibleSites"),
         (
+            b"pub struct Owned(pub String); pub fn move_once(x: Owned) -> Owned { let y = x; y }\n"
+                .as_slice(),
+            "EligibleSites",
+        ),
+        (
             b"pub struct NotCopy(pub String); pub fn invalid(x: NotCopy) { let y = x; let z = x; drop((y, z)); }\n".as_slice(),
             "CompilerFailed",
         ),
