@@ -4,16 +4,17 @@
 
 extern crate rustc_driver;
 
-use libcpg_rust_fact_driver::{PublicationOutcome, supervise_publication, worker_main};
+use libcpg_rust_fact_driver::{
+    CancellationToken, PublicationOutcome, supervise_publication, worker_main,
+};
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-static CANCELLED: AtomicBool = AtomicBool::new(false);
+static CANCELLED: CancellationToken = CancellationToken::new();
 
 extern "C" fn request_cancel(_: libc::c_int) {
-    CANCELLED.store(true, Ordering::SeqCst);
+    let _ = CANCELLED.request_cancel();
 }
 
 fn main() {

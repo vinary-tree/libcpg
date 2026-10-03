@@ -15,8 +15,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +28,46 @@ const STAGE_PREFIX: &str = ".libcpg-rf-stage-";
 const FINAL_SUFFIX: &str = ".complete";
 const MAX_OUTPUT_ENTRIES: usize = 128;
 const MIN_FREE_DISK: u64 = 16 * 1024 * 1024;
+const CLEANUP_GRACE: Duration = Duration::from_millis(500);
+const POLL_STEP: Duration = Duration::from_millis(5);
+
+/// Cancellation is accepted only before the atomic commit reservation. State
+/// zero is active, one is cancelled, and two reserves the terminal rename.
+/// Signal handlers can request cancellation with one lock-free CAS; callers
+/// cannot race an unchecked raw store against the publication gate. Tokens
+/// are one-shot: create a fresh token for each publication attempt.
+#[derive(Debug)]
+pub struct CancellationToken(AtomicU8);
+
+impl CancellationToken {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    /// Returns true iff this request won before commit reservation.
+    pub fn request_cancel(&self) -> bool {
+        self.0
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == 1
+    }
+
+    fn reserve_commit(&self) -> bool {
+        self.0
+            .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+}
+
+impl Default for CancellationToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// The pure seven-part gate checked by Rocq and TLC. Supplying these bits is
 /// not producer authority: the public supervisor constructs them internally.
@@ -66,6 +105,7 @@ pub enum PublicationReason {
     Timeout,
     AbnormalExit(i32),
     WorkerFailure,
+    CleanupUncertain,
     CompilerFailed,
     EligibleSites,
     UnsupportedIdentity,
@@ -145,15 +185,108 @@ fn hash_file(path: &Path, cap: u64) -> Result<[u8; 32], PublicationReason> {
     Ok(hash.finalize().into())
 }
 
+fn small_text(path: &Path, cap: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take((cap + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > cap {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn exact_limit(root: &Path, name: &str, expected: &str) -> bool {
+    small_text(&root.join(name), 128).is_some_and(|actual| actual.trim() == expected)
+}
+
+fn exact_rlimit(resource: libc::__rlimit_resource_t, expected: u64) -> bool {
+    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+    // SAFETY: limit points to writable storage for a valid Linux resource.
+    if unsafe { libc::getrlimit(resource, limit.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: getrlimit returned success and initialized the structure.
+    let limit = unsafe { limit.assume_init() };
+    limit.rlim_cur == expected && limit.rlim_max == expected
+}
+
+fn private_tmpfs_has_declared_size() -> bool {
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the fixed path is NUL-terminated and stats is writable.
+    if unsafe { libc::statfs(c"/tmp".as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: statfs returned success and initialized the structure.
+    let stats = unsafe { stats.assume_init() };
+    stats.f_type == libc::TMPFS_MAGIC
+        && stats.f_blocks.checked_mul(stats.f_bsize as u64) == Some(8 * 1024 * 1024 * 1024)
+}
+
+fn host_reserves_present() -> bool {
+    let memory_kib = small_text(Path::new("/proc/meminfo"), 64 * 1024).and_then(|text| {
+        text.lines().find_map(|line| {
+            line.strip_prefix("MemAvailable:")?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+    });
+    // The profile's host-/tmp reserve is checked by preflight before the
+    // service starts. The service cannot traverse /proc/1/root/tmp under
+    // PrivateNetwork/mount isolation (EACCES), so it must not recheck that
+    // host mount through a permission-denied procfs escape hatch.
+    memory_kib.is_some_and(|kib| kib >= 32 * 1024 * 1024)
+        && disk_free(Path::new("/")).is_ok_and(|bytes| bytes >= 20 * 1024 * 1024 * 1024)
+}
+
 fn service_profile_present() -> bool {
-    let Ok(cgroup) = fs::read_to_string("/proc/self/cgroup") else {
+    let Some(cgroup) = small_text(Path::new("/proc/self/cgroup"), 4096) else {
         return false;
     };
-    cgroup.lines().any(|line| {
-        line.split('/').any(|component| {
-            component.starts_with("libcpg-rustfacts-profile-") && component.ends_with(".service")
+    let Some(relative) = cgroup.lines().find_map(|line| line.strip_prefix("0::")) else {
+        return false;
+    };
+    let path = Path::new(relative);
+    if !path.is_absolute()
+        || path.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
         })
-    })
+    {
+        return false;
+    }
+    let Some(unit) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(stem) = unit
+        .strip_prefix("libcpg-rustfacts-profile-")
+        .and_then(|name| name.strip_suffix(".service"))
+    else {
+        return false;
+    };
+    if stem.is_empty()
+        || !stem
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return false;
+    }
+    let root = Path::new("/sys/fs/cgroup").join(relative.trim_start_matches('/'));
+    exact_limit(&root, "memory.max", "17179869184")
+        && exact_limit(&root, "memory.swap.max", "0")
+        && exact_limit(&root, "cpu.max", "200000 100000")
+        && exact_limit(&root, "pids.max", "128")
+        && exact_rlimit(libc::RLIMIT_NOFILE, 256)
+        && exact_rlimit(libc::RLIMIT_FSIZE, 67_108_864)
+        && exact_rlimit(libc::RLIMIT_CORE, 0)
+        && private_tmpfs_has_declared_size()
+        && host_reserves_present()
 }
 
 fn disk_free(path: &Path) -> Result<u64, PublicationReason> {
@@ -181,6 +314,13 @@ fn admit_free_disk(bytes: u64) -> Result<(), PublicationReason> {
 }
 
 fn private_output_dir(path: &Path) -> Result<PathBuf, PublicationReason> {
+    private_output_dir_with_probe(path, disk_free)
+}
+
+fn private_output_dir_with_probe(
+    path: &Path,
+    free_space: impl FnOnce(&Path) -> Result<u64, PublicationReason>,
+) -> Result<PathBuf, PublicationReason> {
     let metadata = fs::symlink_metadata(path).map_err(|_| PublicationReason::InvalidOutput)?;
     if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(PublicationReason::InvalidOutput);
@@ -191,7 +331,7 @@ fn private_output_dir(path: &Path) -> Result<PathBuf, PublicationReason> {
         return Err(PublicationReason::InvalidOutput);
     }
     let canonical = fs::canonicalize(path).map_err(|_| PublicationReason::InvalidOutput)?;
-    admit_free_disk(disk_free(&canonical)?)?;
+    admit_free_disk(free_space(&canonical)?)?;
     Ok(canonical)
 }
 
@@ -256,6 +396,7 @@ fn lock_and_clean(directory: &Path) -> Result<File, PublicationReason> {
     Ok(lock)
 }
 
+#[cfg(test)]
 fn read_worker_output(mut stdout: impl Read) -> Result<Vec<u8>, PublicationReason> {
     let mut output = Vec::new();
     let mut buffer = [0_u8; 8 * 1024];
@@ -266,16 +407,24 @@ fn read_worker_output(mut stdout: impl Read) -> Result<Vec<u8>, PublicationReaso
         if count == 0 {
             break;
         }
-        if output
-            .len()
-            .checked_add(count)
-            .is_none_or(|n| n > MAX_WIRE + WORKER_HEADER)
-        {
-            return Err(PublicationReason::OutputLimit);
-        }
-        output.extend_from_slice(&buffer[..count]);
+        append_worker_bytes(&mut output, &buffer[..count])?;
     }
     Ok(output)
+}
+
+fn append_worker_bytes(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), PublicationReason> {
+    if output
+        .len()
+        .checked_add(bytes.len())
+        .is_none_or(|n| n > MAX_WIRE + WORKER_HEADER)
+    {
+        return Err(PublicationReason::OutputLimit);
+    }
+    output
+        .try_reserve(bytes.len())
+        .map_err(|_| PublicationReason::OutputLimit)?;
+    output.extend_from_slice(bytes);
+    Ok(())
 }
 
 fn kill_group(pid: u32) {
@@ -286,114 +435,234 @@ fn kill_group(pid: u32) {
     }
 }
 
-fn stop_group_and_reap(child: &mut Child) {
+fn direct_children() -> Result<Vec<i32>, PublicationReason> {
+    // Adopted grandchildren can be reparented to the thread-group leader,
+    // not necessarily the thread that spawned the worker. Scan every task.
+    let mut children = Vec::new();
+    let tasks = fs::read_dir("/proc/self/task").map_err(|_| PublicationReason::CleanupUncertain)?;
+    for (index, task) in tasks.enumerate() {
+        if index >= 64 {
+            return Err(PublicationReason::CleanupUncertain);
+        }
+        let path = task
+            .map_err(|_| PublicationReason::CleanupUncertain)?
+            .path()
+            .join("children");
+        let names = small_text(&path, 4096).ok_or(PublicationReason::CleanupUncertain)?;
+        for name in names.split_whitespace() {
+            if children.len() >= 128 {
+                return Err(PublicationReason::CleanupUncertain);
+            }
+            let pid = name
+                .parse::<i32>()
+                .ok()
+                .filter(|pid| *pid > 0)
+                .ok_or(PublicationReason::CleanupUncertain)?;
+            children.push(pid);
+        }
+    }
+    children.sort_unstable();
+    children.dedup();
+    Ok(children)
+}
+
+fn prepare_worker_scope() -> Result<(), PublicationReason> {
+    #[cfg(not(test))]
+    {
+        let mut tasks =
+            fs::read_dir("/proc/self/task").map_err(|_| PublicationReason::UnsupportedProfile)?;
+        if tasks.next().is_none() || tasks.next().is_some() {
+            return Err(PublicationReason::UnsupportedProfile);
+        }
+    }
+    if !direct_children()?.is_empty() {
+        return Err(PublicationReason::UnsupportedProfile);
+    }
+    // SAFETY: this fixed CLI is a dedicated, single-threaded supervisor.
+    // Subreaper adoption keeps even process-group-escaping descendants in its
+    // bounded child set for explicit kill/reap before any Complete outcome.
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        return Err(PublicationReason::UnsupportedProfile);
+    }
+    Ok(())
+}
+
+fn cleanup_adopted(deadline: Instant) -> bool {
+    loop {
+        let Ok(children) = direct_children() else {
+            return false;
+        };
+        if children.is_empty() {
+            return true;
+        }
+        for pid in children {
+            // SAFETY: the PID was read from this dedicated supervisor's own
+            // children list; a child PID cannot be reused before it is reaped.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                let mut status = 0;
+                libc::waitpid(pid, &mut status, libc::WNOHANG);
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(POLL_STEP);
+    }
+}
+
+fn bounded_reap(child: &mut Child, deadline: Instant) -> bool {
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Err(_) => return false,
+            Ok(None) if Instant::now() >= deadline => return false,
+            Ok(None) => thread::sleep(POLL_STEP),
+        }
+    }
+}
+
+fn stop_group_and_reap(child: &mut Child) -> bool {
+    let deadline = Instant::now() + CLEANUP_GRACE;
     kill_group(child.id());
     let _ = child.kill();
-    let _ = child.wait();
+    bounded_reap(child, deadline) && cleanup_adopted(deadline)
+}
+
+fn stop_with_reason(child: &mut Child, reason: PublicationReason) -> PublicationReason {
+    if stop_group_and_reap(child) {
+        reason
+    } else {
+        PublicationReason::CleanupUncertain
+    }
+}
+
+fn peek_exited(child: &Child) -> Result<bool, PublicationReason> {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    // SAFETY: the child PID is live or an unreaped zombie; WNOWAIT observes
+    // terminal status without freeing its PID/process-group identity.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result != 0 {
+        return Err(PublicationReason::WorkerFailure);
+    }
+    // SAFETY: a successful waitid initializes siginfo, even on WNOHANG.
+    Ok(unsafe { info.assume_init().si_pid() != 0 })
 }
 
 fn supervise_worker(
     executable: &Path,
     source_path: &Path,
-    cancelled: &AtomicBool,
+    cancelled: &CancellationToken,
     timeout: Duration,
 ) -> Result<Vec<u8>, PublicationReason> {
+    prepare_worker_scope()?;
     let mut child = Command::new(executable)
         .arg("--worker")
         .arg(source_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|_| PublicationReason::SpawnFailure)?;
-    let Some(stdout) = child.stdout.take() else {
-        stop_group_and_reap(&mut child);
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = stop_group_and_reap(&mut child);
         return Err(PublicationReason::SpawnFailure);
     };
-    let (tx, rx) = mpsc::sync_channel(1);
-    let reader = thread::Builder::new()
-        .name("libcpg-rf-output".into())
-        .stack_size(64 * 1024)
-        .spawn(move || {
-            let _ = tx.send(read_worker_output(stdout));
-        });
-    let reader = match reader {
-        Ok(reader) => reader,
-        Err(_) => {
-            stop_group_and_reap(&mut child);
-            return Err(PublicationReason::SpawnFailure);
-        }
-    };
+    // SAFETY: fcntl operates on this owned pipe FD. No other reader exists.
+    let flags = unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(stop_with_reason(
+            &mut child,
+            PublicationReason::SpawnFailure,
+        ));
+    }
     let deadline = Instant::now() + timeout;
-    let mut output = None;
+    let mut output = Vec::new();
+    let mut buffer = [0_u8; 8 * 1024];
+    let mut eof = false;
+    let mut terminal = None;
     loop {
-        if cancelled.load(Ordering::SeqCst) {
-            stop_group_and_reap(&mut child);
-            let _ = reader.join();
-            return Err(PublicationReason::Cancelled);
+        if cancelled.is_cancelled() {
+            return Err(if terminal.is_some() {
+                PublicationReason::Cancelled
+            } else {
+                stop_with_reason(&mut child, PublicationReason::Cancelled)
+            });
         }
         if Instant::now() >= deadline {
-            stop_group_and_reap(&mut child);
-            let _ = reader.join();
-            return Err(PublicationReason::Timeout);
+            return Err(if terminal.is_some() {
+                PublicationReason::Timeout
+            } else {
+                stop_with_reason(&mut child, PublicationReason::Timeout)
+            });
         }
-        if output.is_none() {
-            match rx.try_recv() {
-                Ok(Ok(bytes)) => output = Some(bytes),
-                Ok(Err(reason)) => {
-                    stop_group_and_reap(&mut child);
-                    let _ = reader.join();
-                    return Err(reason);
+        for _ in 0..16 {
+            if eof {
+                break;
+            }
+            match stdout.read(&mut buffer) {
+                Ok(0) => eof = true,
+                Ok(count) => {
+                    if let Err(reason) = append_worker_bytes(&mut output, &buffer[..count]) {
+                        return Err(if terminal.is_some() {
+                            reason
+                        } else {
+                            stop_with_reason(&mut child, reason)
+                        });
+                    }
                 }
-                Err(TryRecvError::Disconnected) => {
-                    stop_group_and_reap(&mut child);
-                    let _ = reader.join();
-                    return Err(PublicationReason::MalformedOutput);
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    return Err(if terminal.is_some() {
+                        PublicationReason::MalformedOutput
+                    } else {
+                        stop_with_reason(&mut child, PublicationReason::MalformedOutput)
+                    });
                 }
-                Err(TryRecvError::Empty) => {}
             }
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(signal) = status.signal() {
+        if terminal.is_none() {
+            match peek_exited(&child) {
+                Ok(true) => {
+                    // WNOWAIT keeps the leader PID reserved while the group is
+                    // killed; only then may try_wait free that PID.
                     kill_group(child.id());
-                    let _ = reader.join();
-                    return Err(PublicationReason::AbnormalExit(signal));
+                    let Some(status) = child
+                        .try_wait()
+                        .map_err(|_| PublicationReason::CleanupUncertain)?
+                    else {
+                        return Err(PublicationReason::CleanupUncertain);
+                    };
+                    if !cleanup_adopted(Instant::now() + CLEANUP_GRACE) {
+                        return Err(PublicationReason::CleanupUncertain);
+                    }
+                    if let Some(signal) = status.signal() {
+                        return Err(PublicationReason::AbnormalExit(signal));
+                    }
+                    if !status.success() {
+                        return Err(PublicationReason::WorkerFailure);
+                    }
+                    terminal = Some(status);
                 }
-                if !status.success() {
-                    kill_group(child.id());
-                    let _ = reader.join();
-                    return Err(PublicationReason::WorkerFailure);
-                }
-                let received = match output {
-                    Some(bytes) => bytes,
-                    None => match rx.recv_timeout(Duration::from_secs(2)) {
-                        Ok(Ok(bytes)) => bytes,
-                        Ok(Err(reason)) => {
-                            kill_group(child.id());
-                            let _ = reader.join();
-                            return Err(reason);
-                        }
-                        Err(_) => {
-                            kill_group(child.id());
-                            let _ = reader.join();
-                            return Err(PublicationReason::MalformedOutput);
-                        }
-                    },
-                };
-                if reader.join().is_err() {
-                    return Err(PublicationReason::WorkerFailure);
-                }
-                return Ok(received);
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => {
-                stop_group_and_reap(&mut child);
-                let _ = reader.join();
-                return Err(PublicationReason::WorkerFailure);
+                Ok(false) => {}
+                Err(reason) => return Err(stop_with_reason(&mut child, reason)),
             }
         }
+        if terminal.is_some() && eof {
+            return Ok(output);
+        }
+        thread::sleep(POLL_STEP);
     }
 }
 
@@ -549,7 +818,18 @@ fn atomic_noreplace(stage: &Path, final_path: &Path) -> io::Result<()> {
 fn publish_record(
     directory: &Path,
     record: &[u8],
-    cancelled: &AtomicBool,
+    cancelled: &CancellationToken,
+) -> Result<PublicationOutcome, PublicationReason> {
+    publish_record_with_sync(directory, record, cancelled, |path| {
+        File::open(path).and_then(|directory_file| directory_file.sync_all())
+    })
+}
+
+fn publish_record_with_sync(
+    directory: &Path,
+    record: &[u8],
+    cancelled: &CancellationToken,
+    sync_directory: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<PublicationOutcome, PublicationReason> {
     let unit_identity: [u8; 32] = record[112..144].try_into().unwrap();
     let wire_sha256: [u8; 32] = record[80..112].try_into().unwrap();
@@ -577,7 +857,7 @@ fn publish_record(
         source_equal: true,
         within_caps: true,
         child_reaped: true,
-        not_cancelled: !cancelled.load(Ordering::SeqCst),
+        not_cancelled: cancelled.reserve_commit(),
         stage_synced: true,
     };
     if !may_publish(gates) {
@@ -585,9 +865,7 @@ fn publish_record(
     }
     match atomic_noreplace(stage.path(), &final_path) {
         Ok(_) => {
-            let directory_file =
-                File::open(directory).map_err(|_| PublicationReason::StageFailure)?;
-            if directory_file.sync_all().is_err() {
+            if sync_directory(directory).is_err() {
                 return Ok(PublicationOutcome::DurabilityUnknown(published));
             }
             Ok(PublicationOutcome::Complete(published))
@@ -617,10 +895,12 @@ fn publish_record(
 /// The only public path to a Complete publication. It requires the verified
 /// T3a1 service cgroup and a private existing output directory. The worker
 /// is this same executable; callers cannot supply an alternative program.
+/// Invoke from a dedicated, single-threaded, child-free process with a fresh
+/// cancellation token; the supervisor rejects a different process scope.
 pub fn supervise_publication(
     source_path: &Path,
     output_dir: &Path,
-    cancelled: &AtomicBool,
+    cancelled: &CancellationToken,
     timeout: Duration,
 ) -> PublicationOutcome {
     let run = || -> Result<PublicationOutcome, PublicationReason> {
@@ -634,10 +914,12 @@ pub fn supervise_publication(
             PinnedCompiler::CURRENT,
         ))
         .map_err(PublicationReason::InvalidSource)?;
-        let executable =
-            std::env::current_exe().map_err(|_| PublicationReason::UnsupportedProfile)?;
-        let executable_digest = hash_file(&executable, 512 * 1024 * 1024)?;
-        let output = supervise_worker(&executable, snapshot.canonical_path(), cancelled, timeout)?;
+        // /proc/self/exe pins the running inode across on-disk path
+        // replacement. In the forked child this path still names the same
+        // pre-exec image; the worker cannot silently differ from the digest.
+        let executable = Path::new("/proc/self/exe");
+        let executable_digest = hash_file(executable, 512 * 1024 * 1024)?;
+        let output = supervise_worker(executable, snapshot.canonical_path(), cancelled, timeout)?;
         let wire = parse_worker(&output)?;
         let trusted = TrustedSource {
             path_label: snapshot
@@ -766,15 +1048,26 @@ mod tests {
     fn bounded_reader_runs_on_a_64k_stack() {
         let reader = thread::Builder::new()
             .stack_size(64 * 1024)
-            .spawn(|| read_worker_output(std::io::repeat(7).take(16 * 1024)))
+            .spawn(|| {
+                let temporary = tempfile::tempdir().unwrap();
+                let worker = temporary.path().join("worker");
+                fs::write(&worker, b"#!/bin/sh\nprintf '\\001\\140\\000\\000\\000'\n").unwrap();
+                fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+                supervise_worker(
+                    &worker,
+                    temporary.path(),
+                    &CancellationToken::new(),
+                    Duration::from_secs(2),
+                )
+            })
             .unwrap();
-        assert_eq!(reader.join().unwrap().unwrap().len(), 16 * 1024);
+        assert_eq!(reader.join().unwrap().unwrap().len(), 5);
     }
 
     #[test]
     fn atomic_publication_is_idempotent_and_rejects_content_collisions() {
         let directory = tempfile::tempdir().unwrap();
-        let cancelled = AtomicBool::new(false);
+        let cancelled = CancellationToken::new();
         // This is a filesystem-boundary test. Wire validity is tested by the
         // shared codec and by the actual fixed-binary integration fixture.
         let mut bytes = vec![0_u8; RECEIPT_HEADER + 96];
@@ -783,7 +1076,7 @@ mod tests {
         let PublicationOutcome::Complete(first) = first else {
             panic!("first no-replace rename did not commit");
         };
-        let replay = publish_record(directory.path(), &bytes, &cancelled).unwrap();
+        let replay = publish_record(directory.path(), &bytes, &CancellationToken::new()).unwrap();
         let PublicationOutcome::Complete(replay) = replay else {
             panic!("exact byte replay was not idempotent");
         };
@@ -791,7 +1084,7 @@ mod tests {
         assert_eq!(fs::read(first.path()).unwrap(), bytes);
         bytes[RECEIPT_HEADER] ^= 1;
         assert!(matches!(
-            publish_record(directory.path(), &bytes, &cancelled),
+            publish_record(directory.path(), &bytes, &CancellationToken::new()),
             Err(PublicationReason::Collision)
         ));
         assert_ne!(fs::read(first.path()).unwrap(), bytes);
@@ -807,13 +1100,43 @@ mod tests {
     #[test]
     fn cancelled_stage_never_becomes_a_complete_name() {
         let directory = tempfile::tempdir().unwrap();
-        let cancelled = AtomicBool::new(true);
+        let cancelled = CancellationToken::new();
+        assert!(cancelled.request_cancel());
         let bytes = vec![0_u8; RECEIPT_HEADER + 96];
         assert!(matches!(
             publish_record(directory.path(), &bytes, &cancelled),
             Err(PublicationReason::Cancelled)
         ));
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn cancellation_cutoff_precedes_rename_visibility() {
+        let early = CancellationToken::new();
+        assert!(early.request_cancel());
+        assert!(!early.reserve_commit());
+        let committed = CancellationToken::new();
+        assert!(committed.reserve_commit());
+        assert!(!committed.request_cancel());
+        assert!(!committed.is_cancelled());
+        // Reservation closes cancellation even when no filesystem rename
+        // has happened yet. It does not itself claim publication success.
+    }
+
+    #[test]
+    fn post_rename_sync_error_is_unknown_not_incomplete() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut bytes = vec![0_u8; RECEIPT_HEADER + 96];
+        bytes[112..144].fill(5);
+        let outcome =
+            publish_record_with_sync(directory.path(), &bytes, &CancellationToken::new(), |_| {
+                Err(io::Error::other("injected directory sync failure"))
+            })
+            .unwrap();
+        let PublicationOutcome::DurabilityUnknown(artifact) = outcome else {
+            panic!("visible rename with failed sync must report unknown durability");
+        };
+        assert_eq!(fs::read(artifact.path()).unwrap(), bytes);
     }
 
     #[test]
@@ -843,6 +1166,31 @@ mod tests {
         );
         assert_eq!(admit_free_disk(MIN_FREE_DISK), Ok(()));
         assert_eq!(admit_free_disk(u64::MAX), Ok(()));
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            private_output_dir_with_probe(directory.path(), |_| Ok(MIN_FREE_DISK - 1)),
+            Err(PublicationReason::DiskLimit)
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn actual_worker_abnormal_exit_is_incomplete() {
+        let temporary = tempfile::tempdir().unwrap();
+        let worker = temporary.path().join("crashing-worker");
+        fs::write(&worker, b"#!/bin/sh\nkill -ABRT $$\n").unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            supervise_worker(
+                &worker,
+                temporary.path(),
+                &CancellationToken::new(),
+                Duration::from_secs(2),
+            ),
+            Err(PublicationReason::AbnormalExit(libc::SIGABRT))
+        );
     }
 
     #[test]
@@ -854,7 +1202,7 @@ mod tests {
         let output = supervise_worker(
             &partial,
             temporary.path(),
-            &AtomicBool::new(false),
+            &CancellationToken::new(),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -871,7 +1219,7 @@ mod tests {
             supervise_worker(
                 &sleeper,
                 &pid_file,
-                &AtomicBool::new(false),
+                &CancellationToken::new(),
                 Duration::from_millis(300),
             ),
             Err(PublicationReason::Timeout)
@@ -899,5 +1247,35 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+
+        // A new session escapes the worker's process group and retains the
+        // stdout pipe. The nonblocking reader must still time out, and the
+        // supervisor's subreaper must kill/reap the adopted descendant.
+        let escaped = temporary.path().join("escaped-worker");
+        let escaped_pid_file = temporary.path().join("escaped.pid");
+        fs::write(
+            &escaped,
+            b"#!/bin/sh\nsetsid sleep 30 &\necho $! > \"$2\"\nwait\n",
+        )
+        .unwrap();
+        fs::set_permissions(&escaped, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            supervise_worker(
+                &escaped,
+                &escaped_pid_file,
+                &CancellationToken::new(),
+                Duration::from_millis(300),
+            ),
+            Err(PublicationReason::Timeout)
+        );
+        let escaped_pid: u32 = fs::read_to_string(&escaped_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{escaped_pid}")).exists(),
+            "escaped descendant was not reaped"
+        );
     }
 }

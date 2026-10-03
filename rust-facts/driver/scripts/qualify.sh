@@ -221,16 +221,16 @@ for mode in test clippy wire cli cli-clippy; do
     printf '%s_PROFILE_GATE_EXIT=%s\n' "$mode" "$gate_exit" >> "$log_root/manifest.txt"
     (( gate_exit == 0 )) || evidence_ok=0
 done
-grep -Fq '15 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
+grep -Fq '18 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '11 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '14 passed; 0 failed' "$log_root/wire.log" || evidence_ok=0
-grep -Fq '5 passed; 0 failed' "$log_root/cli.log" || evidence_ok=0
+grep -Fq '7 passed; 0 failed' "$log_root/cli.log" || evidence_ok=0
 grep -Fq "Finished \`dev\` profile" "$log_root/clippy.log" || evidence_ok=0
 grep -Fq "Finished \`dev\` profile" "$log_root/cli-clippy.log" || evidence_ok=0
 grep -Fq '1296 distinct states found' "$log_root/formal.log" || evidence_ok=0
 grep -Fq '240 distinct states found' "$log_root/formal.log" || evidence_ok=0
-grep -Fq '53 distinct states found' "$log_root/formal.log" || evidence_ok=0
+grep -Fq '56 distinct states found' "$log_root/formal.log" || evidence_ok=0
 grep -Fxq 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication' "$log_root/formal.log" || evidence_ok=0
 grep -Fq 'no open bugs anchored' "$log_root/bug-gate.log" || evidence_ok=0
 printf 'EVIDENCE_OK=%s\n' "$evidence_ok" >> "$log_root/manifest.txt"

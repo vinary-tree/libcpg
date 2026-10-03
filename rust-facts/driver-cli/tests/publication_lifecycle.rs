@@ -182,3 +182,48 @@ fn unsafe_output_directory_and_unadmitted_timeout_fail_closed() {
     assert_eq!(output.status.code(), Some(2));
     assert!(complete_files(&output_dir).is_empty());
 }
+
+#[test]
+fn real_sigkill_then_restart_does_not_promote_provisional_state() {
+    let (_temporary, source_path, output_dir) = fixture(b"pub fn value() -> u32 { 7 }\n");
+    let mut child = Command::new(BINARY)
+        .env_remove("CARGO_BIN_EXE_libcpg-rust-fact-cli")
+        .arg("--publish")
+        .arg(&source_path)
+        .arg(&output_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !output_dir.join(".libcpg-rf.lock").exists() {
+        assert!(Instant::now() < deadline, "supervisor did not enter output");
+        thread::sleep(Duration::from_millis(1));
+    }
+    // SAFETY: the target is the live child just spawned by this test.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGKILL) }, 0);
+    assert!(!child.wait().unwrap().success());
+    assert!(complete_files(&output_dir).is_empty());
+    let restart = publish(&source_path, &output_dir, None);
+    assert!(restart.status.success(), "{restart:?}");
+    assert_eq!(complete_files(&output_dir).len(), 1);
+    assert!(fs::read_dir(&output_dir).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".libcpg-rf-stage-")
+    }));
+}
+
+#[test]
+fn actual_output_entry_cap_fails_before_worker_or_complete() {
+    let (_temporary, source_path, output_dir) = fixture(b"pub fn value() -> u32 { 7 }\n");
+    for index in 0..127 {
+        fs::write(output_dir.join(format!("retained-{index}")), b"").unwrap();
+    }
+    let output = publish(&source_path, &output_dir, None);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("OutputLimit"));
+    assert!(complete_files(&output_dir).is_empty());
+}

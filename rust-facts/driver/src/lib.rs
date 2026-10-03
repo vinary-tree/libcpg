@@ -12,8 +12,8 @@ extern crate rustc_span;
 mod publication;
 mod structural;
 pub use publication::{
-    PublicationObservation, PublicationOutcome, PublicationReason, PublishedArtifact, may_publish,
-    supervise_publication, verify_published, worker_main,
+    CancellationToken, PublicationObservation, PublicationOutcome, PublicationReason,
+    PublishedArtifact, may_publish, supervise_publication, verify_published, worker_main,
 };
 pub use structural::{
     BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,

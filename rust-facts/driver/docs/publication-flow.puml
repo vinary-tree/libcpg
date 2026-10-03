@@ -36,6 +36,11 @@ else full compile succeeded and child reaped #DCFCE7
     S -> D: discard stage
     S --> C: typed Incomplete
   else all seven publication gates hold #DCFCE7
+    S -> S: reserve commit by atomic CAS
+    note right of S #E0F2FE
+      Accepted cancellation ends here.
+      This is not filesystem visibility.
+    end note
     S -> D: renameat2(RENAME_NOREPLACE)
     note right of D #E0F2FE
       The atomic rename is the only
