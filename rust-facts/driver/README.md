@@ -1,8 +1,8 @@
 # Pinned Rust source authority and structural inventory for libcpg
 
-This standalone crate provides two stages of the first libcpg Rust-fact provider. T3a2 prepares **one** direct Rust compilation unit using the exact `nightly-2026-09-03` compiler build and immutable source bytes. T3a3 inventories compiler-derived Built-MIR body structure and can construct a canonical, in-memory **zero-eligible candidate** through the single existing wire codec. It does not emit nonempty Copy/Move SITE rows, publish a producer-authoritative Complete artifact, or alter libcpg's root Cargo workspace. Terminal publication (T3a4) and SITE emission (T4b0) remain distinct responsibilities in pgmcp epic `vinary-g5-rust-compiler-fact-provider`.
+These nested crates provide three stages of the first libcpg Rust-fact provider. T3a2 prepares **one** direct Rust compilation unit using the exact `nightly-2026-09-03` compiler build and immutable source bytes. T3a3 inventories compiler-derived Built-MIR body structure and constructs a canonical, in-memory **zero-eligible candidate** through the single existing wire codec. T3a4 adds a fixed executable in `../driver-cli`, supervises one worker process, and publishes that candidate as a producer-receipted Complete artifact only after full compilation and terminal validation. Nonempty Copy/Move SITE rows remain T4b0's responsibility in pgmcp epic `vinary-g5-rust-compiler-fact-provider`; these crates do not alter libcpg's root Cargo workspace.
 
-The development profile is host-specific and analysis-only. It is not a product runtime dependency. T3a1 independently verified the **bounded host-service controls and a fixed probe**, not arbitrary Cargo workloads. This task qualifies its own fixed driver-test, Clippy, and wire-test workloads in `scripts/qualify.sh`; it reuses the unchanged T3a1 controls without claiming that T3a1 admitted these new commands.
+The development profile is host-specific and analysis-only. It is not a product runtime dependency. T3a1 independently verified the **bounded host-service controls and a fixed probe**, not arbitrary Cargo workloads. This task qualifies its own fixed driver, CLI, Clippy, and wire workloads in `scripts/qualify.sh`; it reuses the unchanged T3a1 controls without claiming that T3a1 admitted these new commands.
 
 ![Source authority and preparation flow](docs/source-authority.svg)
 
@@ -77,7 +77,7 @@ The in-memory candidate condition is:
 \land \mathrm{LedgerCount}=\mathrm{BodyCount} \land \mathrm{EligibleSites}=0.
 ```
 
-In words, even one eligible direct Copy/Move use makes an empty-SITE candidate invalid. A compiler error after provisional callback rows also forbids it. Zero eligible means complete only for this *specific* predicate; it says nothing about other MIR forms, generic instances, or borrow-checker safety. The candidate has a COMMIT-shaped canonical byte encoding but is held in memory. T3a4 must separately prove terminal publication, resource and process lifecycle, and a producer receipt before a consumer may treat it as authoritative.
+In words, even one eligible direct Copy/Move use makes an empty-SITE candidate invalid. A compiler error after provisional callback rows also forbids it. Zero eligible means complete only for this *specific* predicate; it says nothing about other MIR forms, generic instances, or borrow-checker safety. The candidate has a COMMIT-shaped canonical byte encoding but is held in memory at this stage. T3a4 separately checks terminal publication, resource and process lifecycle, and a producer receipt before a consumer may treat it as authoritative.
 
 The structural algorithm extends the source-authority callback without a second compiler invocation:
 
@@ -107,6 +107,59 @@ The fixed test service starts Cargo through `env -i` with explicit nonsecret val
 
 The MIR scanner calls one checked-counter function for body, block, statement, and observed-use admission. Its exact-cap, one-over, overflow, and 512 generated checks exercise the same boundary implementation as the compiler scan; the independent fixture oracle also caps its own sysroot and environment traversals before hashing.
 
+## Supervised terminal publication
+
+A **provisional frame** is a bounded byte message from the worker. It is neither a Complete artifact nor proof that compilation finished. A **receipt** is the fixed 144-byte producer header followed by exactly one canonical wire artifact. A **Complete name** is a file ending in `.complete` in a pre-existing, owner-only output directory. The **commit point** is Linux `renameat2` with `RENAME_NOREPLACE`, which changes the staged file's name atomically without overwriting an existing one. A receipt is producer-authoritative only for the narrow admitted host/profile and zero-eligible predicate; the codec alone does not authenticate a compiler run.
+
+![Fixed worker, validation, staging, and atomic publication](docs/publication-flow.svg)
+
+The publication decision has seven necessary observations:
+
+```math
+\mathrm{MayPublish} \iff
+\mathrm{FullCompile} \land \mathrm{CanonicalWire} \land
+\mathrm{SourceEqual} \land \mathrm{WithinCaps} \land
+\mathrm{ChildReaped} \land \mathrm{NotCancelled} \land
+\mathrm{StageSynced}.
+```
+
+The public supervisor constructs these observations; a caller cannot pass a forged `PublicationObservation` to make `supervise_publication` publish. The pure `may_publish` predicate exists so the formal and property tests can check all 128 Boolean combinations. The worker cannot publish: it writes only one length-delimited provisional frame to its standard output. The supervisor requires its successful terminal exit, reaps it, decodes the frame against the supervisor's *earlier owned source bytes*, and re-encodes through the single wire codec. A changed source between supervisor and worker captures therefore cannot be promoted into Complete. This source check is shared with `verify_published`, whose negative test constructs a receipt with a deliberately recomputed but wrong source digest to ensure the wire/source check is not bypassed by header hashes.
+
+The fixed protocol is:
+
+```text
+PUBLISH(source, existing_private_output, timeout):
+  require the verified service-cgroup shape and 1..300000 ms timeout
+  require an owned 0700 directory, minimum free space, and a bounded entry set
+  acquire a non-following exclusive lock; remove only recognized stale stages
+  capture one bounded source snapshot; hash this exact executable
+  spawn this executable as --worker in a new process group
+  read no more than 4 MiB plus the 5-byte worker header
+  on cancellation, timeout, read error, or abnormal exit: kill group and reap
+  require a successful worker exit and a complete, well-formed success frame
+  decode against the original source; canonical re-encode; require zero SITE rows
+  construct one fixed receipt; write and fsync an owner-private temporary file
+  recheck the seven publication gates, including cancellation
+  atomically rename without replacement; fsync the output directory
+  report Complete, typed Incomplete, or post-rename DurabilityUnknown
+```
+
+The receipt header has an eight-byte magic, little-endian version, header length, and wire length, then four 32-byte fields: exact worker executable SHA-256, owned source SHA-256, canonical wire SHA-256, and the wire unit identity. `verify_published` checks file type and bounded length, all header fields, the Complete filename, source and worker digests, full codec decode/re-encode, one source, and zero SITE rows. It is an integrity and identity check over supplied trusted bytes, not a cryptographic attestation of a hostile kernel. An exact existing receipt is an idempotent replay; the same unit name with different bytes is a typed collision. Because `tempfile::persist_noclobber` may fall back to link-then-unlink on unsupported Linux filesystems, this profile calls `renameat2(RENAME_NOREPLACE)` directly and fails closed if atomic no-replace is unavailable. The [Linux rename specification](https://man7.org/linux/man-pages/man2/rename.2.html) defines the required operation.
+
+`Complete` is returned only after the directory sync succeeds. If the rename succeeded but the following sync fails, the file can already be visible, so the outcome is `DurabilityUnknown`, never a misleading `Incomplete`. Signal delivery that loses the supervisor after the atomic rename may likewise leave a valid receipt with no reported outcome; a later reader must run `verify_published`, and a restart accepts only an exact-byte collision. This protocol does not claim crash durability beyond the filesystem's successful sync contract. A resource-exhausted or native-stack-failed worker is classified from its observable abnormal exit; without kernel evidence the supervisor does not claim to know which of those caused a signal.
+
+The private output directory must exist with owner-only permissions and at least 16 MiB free. The lock refuses symlinks, and the bounded directory scan admits at most 127 retained names so an interrupted 128th staged name can be cleaned on restart. One wire message is capped at 4 MiB; a receipt adds 144 bytes. The executable hash is capped at 512 MiB. The worker reader uses an 8 KiB buffer on an explicitly tested 64 KiB native stack; all crate-owned scans and publication bookkeeping are flat or iterative. Rustc's own native stack is outside that guarantee. The T3a1 service supplies the outer 15-minute, 16 GiB, two-CPU, 128-task, zero-swap, private-temporary-filesystem, and no-network limits. The supervisor's configurable timeout bounds its worker phase, while the outer service bounds all preflight and cleanup phases.
+
+[`RustFactsPublication.tla`](../../formal/tla/RustFactsPublication.tla) checks 53 reachable states of the abstract stage/commit protocol, including cancellation and failure before the visibility point. [`RustFactsPublication.v`](../../formal/rocq/RustFactsPublication.v) proves soundness and completeness of the arbitrary-observation seven-part gate. Neither model proves rustc or filesystem implementation correctness: the executable tests refine the model by exercising the fixed binary, real full compilation, delayed E0382 failure, Copy/Move exclusion, timeout, SIGTERM cancellation, malformed/truncated frames, restart cleanup, exact replay, collision, descendant process-group kill, tampered receipts, and a 64 KiB output-reader stack. The model treats `renameat2` as an atomic primitive; the implementation invokes precisely that primitive and has no nonatomic fallback.
+
+The external CLI grammar is deliberately narrow:
+
+```bash
+libcpg-rust-fact-cli --publish SOURCE.rs PRIVATE_OUTPUT_DIR [--timeout-ms 1..300000]
+```
+
+The `--worker SOURCE.rs` form is an internal provisional-frame transport, not a publication route. Neither form accepts arbitrary rustc flags, another worker binary, a new resource profile, or an output-directory creation request. Outside the verified local service, `--publish` returns typed `UnsupportedProfile` and creates no Complete file.
+
 ## Failure semantics and security
 
 `SourceSnapshot::capture` returns a typed error before invoking rustc for unsupported compiler expectations, target/cfg, direct or canonicalized build-script filename, source representation, source size, or unsupported source constructs. `prepare` fails closed for linked/executable/mapped-library identity mismatch, an attempted external read, nonzero compiler exit, absent root read, mismatched local SourceMap bytes, unsupported effective target/cfg, or incomplete cleanup. It never converts such a failure into an empty complete table. The `/proc/self/maps` path-and-file-hash check attests loaded-library selection and current on-disk bytes in this trusted Linux development profile; it does **not** claim to prove immutable in-memory DSO bytes against a hostile kernel or concurrent toolchain replacement.
@@ -121,7 +174,7 @@ In this task-addressable worktree, after committing a clean source boundary:
 rust-facts/driver/scripts/qualify.sh
 ```
 
-The script checks the exact commit and unchanged verified T3a1 control scripts, compares both NUL-delimited service argv and inner Cargo argv to fixed expected commands, runs offline one-job driver tests, Clippy, and wire tests in separate bounded services, replays both TLC/Rocq models from a private copy, checks formatting, the diff, and pgmcp's bug gate, compares the primary libcpg, verified wire/profile/source, and task worktree hashes before/after, checks the entire T3a1 effective limit set plus network namespace, service/capture/cleanup status, and produces a lossless SHA-256-verified archive under `/tmp`. Its archive path and digest are review evidence for the exact commit. Compiler and test outputs are never inferred from an uncaptured terminal tail.
+The script checks the exact commit and unchanged verified T3a1 control scripts, compares both NUL-delimited service argv and inner Cargo argv to fixed expected commands, runs offline one-job library tests, library Clippy, wire tests, CLI tests, and CLI Clippy in five separate bounded services, replays all three TLC/Rocq models from a private copy, checks formatting, the diff, and pgmcp's bug gate, compares the primary libcpg, verified wire/profile/source/structural worktrees, and this task's worktree hashes before/after, checks the entire T3a1 effective limit set plus network namespace, service/capture/cleanup status, and produces a lossless SHA-256-verified archive under `/tmp`. Its archive path and digest are review evidence for the exact commit. Compiler and test outputs are never inferred from an uncaptured terminal tail.
 
 An application embedding this analysis crate uses its typed API rather than passing ad hoc rustc flags:
 
@@ -137,4 +190,4 @@ fn prepare_one(path: PathBuf) -> Result<[u8; 32], Box<dyn std::error::Error>> {
 }
 ```
 
-`prepare_structural` is the bounded, in-memory extension; `prepare` remains the source-authority-only API. The wire codec consumes trusted bytes but does not authenticate their origin. T3a4 must separately bind a producer receipt and atomically publish only after its own lifecycle checks; this separation prevents valid bytes from being mistaken for a compiler-authoritative release result.
+`prepare_structural` is the bounded, in-memory extension; `prepare` remains the source-authority-only API. `supervise_publication` adds the producer receipt and terminal visibility gate, and `verify_published` validates a published receipt against independently supplied trusted source bytes and the expected worker hash. The wire codec consumes trusted bytes but does not authenticate their origin by itself. Nonempty Copy/Move SITE rows are deliberately excluded until T4b0.

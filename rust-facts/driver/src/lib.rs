@@ -1,6 +1,7 @@
 #![feature(rustc_private)]
-//! One-file, pinned-rustc source authority. This crate does not emit facts or
-//! publish a Complete artifact; downstream extraction remains a separate step.
+//! One-file pinned-rustc authority, bounded structural inventory, and
+//! supervised terminal publication for the zero-eligible development profile.
+//! Copy/Move SITE extraction remains a separate step.
 
 extern crate rustc_driver;
 extern crate rustc_interface;
@@ -8,7 +9,12 @@ extern crate rustc_lexer;
 extern crate rustc_middle;
 extern crate rustc_span;
 
+mod publication;
 mod structural;
+pub use publication::{
+    PublicationObservation, PublicationOutcome, PublicationReason, PublishedArtifact, may_publish,
+    supervise_publication, verify_published, worker_main,
+};
 pub use structural::{
     BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,
 };
@@ -229,6 +235,11 @@ impl SourceSnapshot {
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    #[must_use]
+    pub fn canonical_path(&self) -> &Path {
+        &self.path
     }
 }
 

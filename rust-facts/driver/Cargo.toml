@@ -9,6 +9,7 @@ description = "Pinned one-file rustc invocation and source authority for libcpg"
 [workspace]
 
 [dependencies]
+libc = "=0.2.189"
 libcpg-rust-fact-wire = { path = "../wire" }
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"

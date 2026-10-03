@@ -1,0 +1,18 @@
+[package]
+name = "libcpg-rust-fact-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Fixed supervised publication executable for libcpg Rust facts"
+
+[workspace]
+
+[dependencies]
+libc = "=0.2.189"
+libcpg-rust-fact-driver = { path = "../driver" }
+
+[dev-dependencies]
+libcpg-rust-fact-wire = { path = "../wire" }
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"

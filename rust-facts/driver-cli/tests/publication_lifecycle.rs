@@ -1,0 +1,184 @@
+//! Actual fixed-binary refinement tests for RustFactsPublication.tla/.v.
+#![feature(rustc_private)]
+
+extern crate rustc_driver;
+
+use libcpg_rust_fact_driver::verify_published;
+use libcpg_rust_fact_wire::TrustedSource;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_libcpg-rust-fact-cli");
+
+fn fixture(source: &[u8]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temporary = tempfile::tempdir().expect("private fixture root");
+    let source_path = temporary.path().join("unit.rs");
+    let output_dir = temporary.path().join("out");
+    fs::write(&source_path, source).unwrap();
+    fs::create_dir(&output_dir).unwrap();
+    fs::set_permissions(&output_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    (temporary, source_path, output_dir)
+}
+
+fn publish(source: &Path, output_dir: &Path, timeout_ms: Option<u64>) -> Output {
+    let mut command = Command::new(BINARY);
+    // Cargo injects this integration-test-only executable locator. It is not
+    // part of the admitted compiler identity or a deployed driver process.
+    command.env_remove("CARGO_BIN_EXE_libcpg-rust-fact-cli");
+    command.arg("--publish").arg(source).arg(output_dir);
+    if let Some(milliseconds) = timeout_ms {
+        command.arg("--timeout-ms").arg(milliseconds.to_string());
+    }
+    command.output().expect("fixed driver executable")
+}
+
+fn complete_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().ends_with(".complete") {
+            files.push(entry.path());
+        }
+    }
+    files.sort_unstable();
+    files
+}
+
+fn worker_digest() -> [u8; 32] {
+    let metadata = fs::metadata(BINARY).unwrap();
+    assert!(metadata.len() <= 512 * 1024 * 1024);
+    Sha256::digest(fs::read(BINARY).unwrap()).into()
+}
+
+#[test]
+fn successful_full_compile_atomically_publishes_verifiable_receipt() {
+    let source = b"pub fn value() -> u32 { 7 }\n";
+    let (_temporary, source_path, output_dir) = fixture(source);
+    let output = publish(&source_path, &output_dir, None);
+    assert!(
+        output.status.success(),
+        "status={:?} stdout={} stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("COMPLETE path="));
+    let files = complete_files(&output_dir);
+    assert_eq!(files.len(), 1, "one atomic Complete name");
+    let trusted = TrustedSource {
+        path_label: fs::canonicalize(&source_path)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        bytes: source.to_vec(),
+    };
+    let published = verify_published(&files[0], &trusted, worker_digest()).unwrap();
+    assert_eq!(published.path(), files[0]);
+    assert!(fs::metadata(&files[0]).unwrap().len() <= 144 + 4 * 1024 * 1024);
+    assert!(fs::read_dir(&output_dir).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".libcpg-rf-stage-")
+    }));
+    let mut wrong = trusted.clone();
+    wrong.bytes[0] ^= 1;
+    assert!(verify_published(&files[0], &wrong, worker_digest()).is_err());
+    let original = fs::read(&files[0]).unwrap();
+    let mut wrong_source_receipt = original.clone();
+    wrong_source_receipt[48..80].copy_from_slice(&Sha256::digest(&wrong.bytes));
+    fs::write(&files[0], wrong_source_receipt).unwrap();
+    assert!(
+        verify_published(&files[0], &wrong, worker_digest()).is_err(),
+        "matching the receipt digest must not bypass the shared wire/source check"
+    );
+    let mut tampered = original;
+    tampered[80] ^= 1;
+    fs::write(&files[0], tampered).unwrap();
+    assert!(verify_published(&files[0], &trusted, worker_digest()).is_err());
+}
+
+#[test]
+fn compiler_and_eligibility_failures_never_publish() {
+    for (source, expected) in [
+        (b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(), "EligibleSites"),
+        (
+            b"pub struct NotCopy(pub String); pub fn invalid(x: NotCopy) { let y = x; let z = x; drop((y, z)); }\n".as_slice(),
+            "CompilerFailed",
+        ),
+    ] {
+        let (_temporary, source_path, output_dir) = fixture(source);
+        let output = publish(&source_path, &output_dir, None);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
+        assert!(complete_files(&output_dir).is_empty());
+    }
+}
+
+#[test]
+fn bounded_timeout_reaps_worker_and_leaves_no_complete_file() {
+    let (_temporary, source_path, output_dir) = fixture(b"pub fn value() -> u32 { 7 }\n");
+    let output = publish(&source_path, &output_dir, Some(1));
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Timeout"));
+    assert!(complete_files(&output_dir).is_empty());
+}
+
+#[test]
+fn sigterm_cancels_before_commit_and_restart_cleans_staging() {
+    let (_temporary, source_path, output_dir) = fixture(b"pub fn value() -> u32 { 7 }\n");
+    let child = Command::new(BINARY)
+        .env_remove("CARGO_BIN_EXE_libcpg-rust-fact-cli")
+        .arg("--publish")
+        .arg(&source_path)
+        .arg(&output_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let lock_path = output_dir.join(".libcpg-rf.lock");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lock_path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "supervisor did not enter private output"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: child.id is a live child process created above; the supervisor
+    // installs SIGTERM before entering its bounded worker loop.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Cancelled"));
+    assert!(complete_files(&output_dir).is_empty());
+    let stale = output_dir.join(".libcpg-rf-stage-restart.tmp");
+    fs::write(&stale, b"provisional and incomplete").unwrap();
+    let output = publish(&source_path, &output_dir, Some(1));
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        !stale.exists(),
+        "restart must remove only task-owned staging"
+    );
+    assert!(complete_files(&output_dir).is_empty());
+}
+
+#[test]
+fn unsafe_output_directory_and_unadmitted_timeout_fail_closed() {
+    let (_temporary, source_path, output_dir) = fixture(b"pub fn value() -> u32 { 7 }\n");
+    fs::set_permissions(&output_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = publish(&source_path, &output_dir, None);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("InvalidOutput"));
+    assert!(complete_files(&output_dir).is_empty());
+    let output = publish(&source_path, &output_dir, Some(300_001));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(complete_files(&output_dir).is_empty());
+}

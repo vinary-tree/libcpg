@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Exact-clean-commit, losslessly captured T3a3 structural qualification.
+# Exact-clean-commit, losslessly captured T3a4 publication qualification.
 set -euo pipefail
 
 (( $# == 0 )) || { printf 'usage: qualify.sh\n' >&2; exit 2; }
 driver_dir=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 worktree=$(git -C "$driver_dir" rev-parse --show-toplevel)
 profile_dir="$worktree/experiments/rustfacts-local-profile"
-[[ $worktree == /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a3-structural ]] || exit 125
+[[ $worktree == /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a4-publication ]] || exit 125
 [[ $(hostname) == arch-workstation && $(uname -m) == x86_64 && $(uname -r) == 7.2.8-arch1-2 ]] || exit 125
 [[ $(systemctl --version | head -n 1) == 'systemd 262 (262-1-arch)' ]] || exit 125
 [[ -z $(git -C "$worktree" -c core.fsmonitor=false status --porcelain) ]] || exit 125
 git -C "$worktree" merge-base --is-ancestor cc5a891a8501a7caedf03f12f5480a2b0f32df64 HEAD || exit 125
 git -C "$worktree" merge-base --is-ancestor 6ddee82f9ed57532edf9d8a9f92f5e9bb565836a HEAD || exit 125
+git -C "$worktree" merge-base --is-ancestor 996343ce554f27ff802aaab6bcc6c1375d4654a9 HEAD || exit 125
 git -C "$worktree" diff --quiet cc5a891a8501a7caedf03f12f5480a2b0f32df64 HEAD -- experiments/rustfacts-local-profile || exit 125
 "$profile_dir/profile_source_check.sh" "$profile_dir" || exit 125
 compiler=/home/dylon/.rustup/toolchains/nightly-2026-09-03-x86_64-unknown-linux-gnu/bin/rustc
@@ -26,6 +27,7 @@ snapshot() {
                 /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a0-wire \
                 /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a1-profile \
                 /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a2-source \
+                /home/dylon/Workspace/f1r3fly.io/libcpg-rustfacts-t3a3-structural \
                 "$worktree"; do
         [[ -d $path ]] || exit 125
         printf '%s HEAD=%s\n' "$path" "$(git -C "$path" rev-parse HEAD)"
@@ -40,7 +42,7 @@ snapshot() {
 snapshot "$log_root/source-before.txt"
 {
     printf 'PROFILE=libcpg-local-rustc-dev-onefile-v1\n'
-    printf 'TASK=vinary-g5-rustfacts-t3a3-structural-frames\n'
+    printf 'TASK=vinary-g5-rustfacts-t3a4-terminal-publication\n'
     printf 'COMMIT=%s\n' "$(git -C "$worktree" rev-parse HEAD)"
     printf 'HOST=%s\nKERNEL=%s\n' "$(hostname)" "$(uname -r)"
     printf 'SYSTEMD_VERSION=%s\n' "$(systemctl --version | head -n 1)"
@@ -52,8 +54,8 @@ snapshot "$log_root/source-before.txt"
 
 suffix=$(basename "$log_root" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')
 service_fail=0
-for mode in test clippy wire; do
-    unit="libcpg-rustfacts-profile-t3a3-$mode-$suffix"
+for mode in test clippy wire cli cli-clippy; do
+    unit="libcpg-rustfacts-profile-t3a4-$mode-$suffix"
     set +e
     "$profile_dir/capture_profile.sh" "$mode" "$unit" wait \
         "$driver_dir/scripts/driver_service.sh" "$mode"
@@ -77,7 +79,11 @@ cleanup_formal() {
                 RustFactsStructural.tla RustFactsStructural.cfg \
                 RustFactsStructural.v RustFactsStructural.vo \
                 RustFactsStructural.vok RustFactsStructural.vos \
-                RustFactsStructural.glob .RustFactsStructural.aux; do
+                RustFactsStructural.glob .RustFactsStructural.aux \
+                RustFactsPublication.tla RustFactsPublication.cfg \
+                RustFactsPublication.v RustFactsPublication.vo \
+                RustFactsPublication.vok RustFactsPublication.vos \
+                RustFactsPublication.glob .RustFactsPublication.aux; do
         [[ ! -e "$formal_dir/$file" ]] || rm -f -- "$formal_dir/$file"
     done
     rmdir -- "$formal_dir" 2>/dev/null || true
@@ -89,16 +95,21 @@ cp -- "$worktree/formal/rocq/RustFactsSourceAuthority.v" "$formal_dir/"
 cp -- "$worktree/formal/tla/RustFactsStructural.tla" "$formal_dir/"
 cp -- "$worktree/formal/tla/RustFactsStructural.cfg" "$formal_dir/"
 cp -- "$worktree/formal/rocq/RustFactsStructural.v" "$formal_dir/"
+cp -- "$worktree/formal/tla/RustFactsPublication.tla" "$formal_dir/"
+cp -- "$worktree/formal/tla/RustFactsPublication.cfg" "$formal_dir/"
+cp -- "$worktree/formal/rocq/RustFactsPublication.v" "$formal_dir/"
 set +e
 (
     set -e
     cd -- "$formal_dir"
     tlc -config RustFactsSourceAuthority.cfg RustFactsSourceAuthority.tla
     tlc -config RustFactsStructural.cfg RustFactsStructural.tla
+    tlc -config RustFactsPublication.cfg RustFactsPublication.tla
     coqc -Q . RustFacts RustFactsSourceAuthority.v
     coqc -Q . RustFacts RustFactsStructural.v
-    coqchk -silent -Q . RustFacts RustFacts.RustFactsSourceAuthority RustFacts.RustFactsStructural
-    printf 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural\n'
+    coqc -Q . RustFacts RustFactsPublication.v
+    coqchk -silent -Q . RustFacts RustFacts.RustFactsSourceAuthority RustFacts.RustFactsStructural RustFacts.RustFactsPublication
+    printf 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication\n'
 ) > "$log_root/formal.log" 2>&1
 formal_exit=$?
 (
@@ -107,6 +118,8 @@ formal_exit=$?
         --manifest-path "$driver_dir/Cargo.toml" --check
     /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo fmt \
         --manifest-path "$worktree/rust-facts/wire/Cargo.toml" --check
+    /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo fmt \
+        --manifest-path "$worktree/rust-facts/driver-cli/Cargo.toml" --check
     shellcheck "$driver_dir/scripts/qualify.sh" "$driver_dir/scripts/driver_service.sh"
 ) > "$log_root/format.log" 2>&1
 format_exit=$?
@@ -124,10 +137,10 @@ cmp -s "$log_root/source-before.txt" "$log_root/source-after.txt" && sources_ok=
 printf 'SOURCES_UNCHANGED=%s\n' "$sources_ok" >> "$log_root/manifest.txt"
 
 evidence_ok=1
-for mode in test clippy wire; do
+for mode in test clippy wire cli cli-clippy; do
     log="$log_root/$mode.log"
     result="$log_root/$mode.result"
-    unit="libcpg-rustfacts-profile-t3a3-$mode-$suffix"
+    unit="libcpg-rustfacts-profile-t3a4-$mode-$suffix"
     mode_ok=1
     [[ -s $log && -s $result && -s "$log_root/$mode.argv0" ]] || mode_ok=0
     cmp -s "$log_root/$mode.argv0" \
@@ -171,6 +184,9 @@ for mode in test clippy wire; do
     if [[ $mode == wire ]]; then
         expected_manifest="$worktree/rust-facts/wire/Cargo.toml"
         expected_cargo_mode='test'
+    elif [[ $mode == cli || $mode == cli-clippy ]]; then
+        expected_manifest="$worktree/rust-facts/driver-cli/Cargo.toml"
+        if [[ $mode == cli ]]; then expected_cargo_mode='test'; else expected_cargo_mode='clippy'; fi
     fi
     expected_command=(/usr/bin/env -i
         HOME=/home/dylon
@@ -184,7 +200,7 @@ for mode in test clippy wire; do
         LC_ALL=C
         /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo "$expected_cargo_mode"
         --offline -j 1 --manifest-path "$expected_manifest")
-    if [[ $mode == test || $mode == wire ]]; then
+    if [[ $mode == test || $mode == wire || $mode == cli ]]; then
         expected_command+=(-- --test-threads=1)
     else
         expected_command+=(--all-targets -- -D warnings)
@@ -205,14 +221,17 @@ for mode in test clippy wire; do
     printf '%s_PROFILE_GATE_EXIT=%s\n' "$mode" "$gate_exit" >> "$log_root/manifest.txt"
     (( gate_exit == 0 )) || evidence_ok=0
 done
-grep -Fq '6 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
+grep -Fq '15 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '11 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '14 passed; 0 failed' "$log_root/wire.log" || evidence_ok=0
+grep -Fq '5 passed; 0 failed' "$log_root/cli.log" || evidence_ok=0
 grep -Fq "Finished \`dev\` profile" "$log_root/clippy.log" || evidence_ok=0
+grep -Fq "Finished \`dev\` profile" "$log_root/cli-clippy.log" || evidence_ok=0
 grep -Fq '1296 distinct states found' "$log_root/formal.log" || evidence_ok=0
 grep -Fq '240 distinct states found' "$log_root/formal.log" || evidence_ok=0
-grep -Fxq 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural' "$log_root/formal.log" || evidence_ok=0
+grep -Fq '53 distinct states found' "$log_root/formal.log" || evidence_ok=0
+grep -Fxq 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication' "$log_root/formal.log" || evidence_ok=0
 grep -Fq 'no open bugs anchored' "$log_root/bug-gate.log" || evidence_ok=0
 printf 'EVIDENCE_OK=%s\n' "$evidence_ok" >> "$log_root/manifest.txt"
 
