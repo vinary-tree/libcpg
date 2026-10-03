@@ -324,6 +324,51 @@ fn checked_total<'a, T: 'a>(
     Ok(total)
 }
 
+fn source_frame(source: &Source, canonical_id: u32, limit: usize) -> Result<Vec<u8>, Error> {
+    let mut payload = Vec::new();
+    u32le(&mut payload, canonical_id, limit)?;
+    append(&mut payload, &source.sha256, limit)?;
+    u64le(&mut payload, source.byte_length, limit)?;
+    append(&mut payload, &[1], limit)?;
+    u32le(
+        &mut payload,
+        u32::try_from(source.path_label.len()).map_err(|_| Error::Overflow)?,
+        limit,
+    )?;
+    append(&mut payload, source.path_label.as_bytes(), limit)?;
+    let mut output = Vec::new();
+    frame(&mut output, 2, 1, &payload, limit)?;
+    Ok(output)
+}
+
+/// Derive the required INPUT-12 digest using the same SOURCE frame serializer
+/// as `encode`. This one-source helper grants no compiler or producer authority.
+pub fn source_manifest_for_one(
+    source: &Source,
+    trusted: &TrustedSource,
+    limits: &Limits,
+) -> Result<[u8; 32], Error> {
+    cap(source.path_label.len(), limits.label_bytes, "source label")?;
+    cap(
+        trusted.bytes.len(),
+        limits.total_source_bytes,
+        "total source bytes",
+    )?;
+    raw_string(source.path_label.as_bytes(), false)?;
+    if trusted.path_label != source.path_label
+        || trusted.bytes.len()
+            != usize::try_from(source.byte_length).map_err(|_| Error::Overflow)?
+        || trusted.bytes.starts_with(&[0xef, 0xbb, 0xbf])
+        || trusted.bytes.contains(&b'\r')
+        || core::str::from_utf8(&trusted.bytes).is_err()
+        || digest(&[&trusted.bytes]) != source.sha256
+    {
+        return Err(Error::SourceMismatch);
+    }
+    let bytes = source_frame(source, 0, limits.artifact_bytes)?;
+    Ok(digest(&[SOURCE_DOMAIN, &bytes]))
+}
+
 /// Canonicalize caller row order and IDs, then serialize a complete v1 artifact.
 /// `trusted_sources` is an out-of-band snapshot; labels are never opened as paths.
 pub fn encode(
@@ -431,22 +476,15 @@ pub fn encode(
         {
             return Err(Error::Malformed("duplicate source"));
         }
-        let mut p = Vec::new();
-        u32le(
-            &mut p,
-            u32::try_from(canonical_id).map_err(|_| Error::Overflow)?,
+        append(
+            &mut source_frames,
+            &source_frame(
+                s,
+                u32::try_from(canonical_id).map_err(|_| Error::Overflow)?,
+                limits.artifact_bytes,
+            )?,
             limits.artifact_bytes,
         )?;
-        append(&mut p, &s.sha256, limits.artifact_bytes)?;
-        u64le(&mut p, s.byte_length, limits.artifact_bytes)?;
-        append(&mut p, &[1], limits.artifact_bytes)?;
-        u32le(
-            &mut p,
-            u32::try_from(s.path_label.len()).map_err(|_| Error::Overflow)?,
-            limits.artifact_bytes,
-        )?;
-        append(&mut p, s.path_label.as_bytes(), limits.artifact_bytes)?;
-        frame(&mut source_frames, 2, 1, &p, limits.artifact_bytes)?;
     }
     let source_manifest = digest(&[SOURCE_DOMAIN, &source_frames]);
 

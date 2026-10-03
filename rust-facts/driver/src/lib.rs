@@ -8,6 +8,11 @@ extern crate rustc_lexer;
 extern crate rustc_middle;
 extern crate rustc_span;
 
+mod structural;
+pub use structural::{
+    BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,
+};
+
 use rustc_driver::{Callbacks, Compilation, catch_with_exit_code, run_compiler};
 use rustc_interface::interface::{Compiler, Config};
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
@@ -116,6 +121,8 @@ pub enum DriverError {
     SourceMapMismatch,
     SourceNotRead,
     CleanupFailed,
+    ResourceLimit,
+    StructuralEncoding,
 }
 
 impl std::fmt::Display for DriverError {
@@ -418,6 +425,9 @@ struct SourceCallbacks {
     source_map_equal: bool,
     target_equal: bool,
     effective_cfg: Vec<(String, Option<String>)>,
+    scan_structural: bool,
+    inventory: Option<structural::Inventory>,
+    inventory_error: Option<DriverError>,
 }
 
 impl Callbacks for SourceCallbacks {
@@ -466,6 +476,22 @@ impl Callbacks for SourceCallbacks {
             local_equal &= file.unnormalized_source_len as usize == self.snapshot.bytes().len();
         }
         self.source_map_equal = local_count == 1 && local_equal;
+        // `files()` holds the SourceMap read guard. MIR queries may import
+        // metadata SourceFiles and require its write guard; release it first.
+        drop(files);
+        if self.scan_structural {
+            if !self.source_map_equal || !self.target_equal {
+                self.inventory_error = Some(DriverError::SourceMapMismatch);
+                return Compilation::Stop;
+            }
+            match structural::scan(tcx, &self.snapshot) {
+                Ok(inventory) => self.inventory = Some(inventory),
+                Err(error) => {
+                    self.inventory_error = Some(error);
+                    return Compilation::Stop;
+                }
+            }
+        }
         Compilation::Continue
     }
 }
@@ -572,6 +598,38 @@ fn check_compiler_identity() -> Result<(), DriverError> {
 /// Run full compilation from the owned source. The returned record is
 /// prepared source context, not a fact table and not a publication receipt.
 pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverError> {
+    prepare_internal(snapshot, false).map(|(prepared, _)| prepared)
+}
+
+/// Run the same admitted full compiler path with a bounded provisional Built
+/// MIR inventory. No candidate is issued for a failed full compilation.
+pub fn prepare_structural(snapshot: SourceSnapshot) -> Result<StructuralOutcome, DriverError> {
+    let declared_environment = match structural::sanitized_environment() {
+        Ok(environment) => environment,
+        Err(_) => {
+            return Ok(StructuralOutcome::Incomplete {
+                reason: IncompleteReason::UnsupportedIdentity,
+                bodies: Vec::new(),
+            });
+        }
+    };
+    match prepare_internal(snapshot, true) {
+        Ok((prepared, Some(inventory))) => {
+            structural::candidate(prepared, inventory, &declared_environment)
+        }
+        Ok((_, None)) => Err(DriverError::SourceNotRead),
+        Err(DriverError::CompilerFailed) => Ok(StructuralOutcome::Incomplete {
+            reason: IncompleteReason::CompilerFailed,
+            bodies: Vec::new(),
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+fn prepare_internal(
+    snapshot: SourceSnapshot,
+    scan_structural: bool,
+) -> Result<(PreparedCompilation, Option<structural::Inventory>), DriverError> {
     snapshot.spec.validate()?;
     check_compiler_identity()?;
     let executable = std::env::current_exe().map_err(|_| DriverError::UnsupportedMode)?;
@@ -613,6 +671,9 @@ pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverEr
         source_map_equal: false,
         target_equal: false,
         effective_cfg: Vec::new(),
+        scan_structural,
+        inventory: None,
+        inventory_error: None,
     };
     let exit: ExitCode = catch_with_exit_code(|| run_compiler(&argv, &mut callbacks));
     // rustc was constrained to this one output location; own cleanup is flat.
@@ -620,6 +681,9 @@ pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverEr
         fs::remove_file(&metadata_path).map_err(|_| DriverError::CleanupFailed)?;
     }
     fs::remove_dir(&output_dir).map_err(|_| DriverError::CleanupFailed)?;
+    if let Some(error) = callbacks.inventory_error {
+        return Err(error);
+    }
     let observations = AdmissionObservations {
         owned_loader: denied_reads.load(Ordering::SeqCst) == 0,
         compiler_identity: true, // linked and executable builds checked above
@@ -651,7 +715,7 @@ pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverEr
         start_byte: 0,
         end_byte: length,
     };
-    Ok(PreparedCompilation {
+    let prepared = PreparedCompilation {
         compiler: snapshot.spec.compiler,
         rustc_binary_sha256: PINNED_RUSTC_SHA256,
         loaded_driver_sha256: PINNED_DRIVER_SHA256,
@@ -662,7 +726,32 @@ pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverEr
         effective_cfg: callbacks.effective_cfg,
         source,
         snapshot,
-    })
+    };
+    Ok((prepared, callbacks.inventory))
+}
+
+/// Pure post-compilation gate corresponding to the Rocq/TLA+ structural
+/// admission predicate. This is a decision over observations, not a producer
+/// credential; callers cannot construct a `PreparedCompilation` from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StructuralObservations {
+    pub body_count: usize,
+    pub visited_bodies: usize,
+    pub ledger_count: usize,
+    pub eligible_sites: u64,
+    pub full_compilation_success: bool,
+    pub identity_checked: bool,
+    pub within_caps: bool,
+}
+
+#[must_use]
+pub fn structural_candidate(observations: StructuralObservations) -> bool {
+    observations.full_compilation_success
+        && observations.identity_checked
+        && observations.within_caps
+        && observations.visited_bodies == observations.body_count
+        && observations.ledger_count == observations.body_count
+        && observations.eligible_sites == 0
 }
 
 #[cfg(test)]

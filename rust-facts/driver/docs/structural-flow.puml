@@ -1,0 +1,36 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam rectangle {
+  BorderColor #334155
+  FontColor #0F172A
+  RoundCorner 12
+}
+left to right direction
+
+rectangle "Owned source snapshot\nUTF-8, LF, one direct file" as Snapshot #DBEAFE
+rectangle "Pinned compiler callback\nSourceMap byte equality" as Callback #EDE9FE
+rectangle "Bounded Built-MIR inventory\nall HIR body owners; per-body ledgers" as Inventory #E0F2FE
+rectangle "Full compiler exit\nsuccess or typed failure" as Terminal #FEF3C7
+rectangle "Structural gate\nfull success, exhaustive scan, zero eligible" as Gate #DCFCE7
+rectangle "Single verified wire codec\nINPUT / SOURCE / BODY / LEDGER / COMMIT" as Wire #D1FAE5
+rectangle "In-memory candidate\nnot published or authenticated" as Candidate #A7F3D0
+rectangle "Typed incomplete / unavailable\nno Complete bytes" as Incomplete #FEE2E2
+
+Snapshot --> Callback : loader serves owned bytes
+Callback --> Inventory : authority checks pass
+Inventory --> Terminal : provisional flat rows
+Terminal --> Gate : success and counts
+Terminal --> Incomplete : failure or resource cap
+Gate --> Incomplete : eligible use or identity gap
+Gate --> Wire : zero eligible only
+Wire --> Candidate : canonical validated bytes
+Wire --> Incomplete : encoding / integrity failure
+
+note bottom of Candidate #F0FDF4
+T3a4 alone owns atomic terminal publication and producer receipt.
+T4b0 alone adds non-empty Copy/Move SITE rows.
+end note
+@enduml

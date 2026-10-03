@@ -30,6 +30,8 @@ The six Site `u32` fields are followed by the half-open source interval `[start_
 
 The SourceManifest input (kind 12) and COMMIT source digest equal SHA-256 of the literal ASCII bytes `LCPGRF1/source-manifest` plus one NUL byte, followed immediately by all complete canonical SOURCE frames. The envelope and COMMIT unit digest equal SHA-256 of `LCPGRF1/unit-identity` plus one NUL byte, followed by all canonical INPUT and SOURCE frames. The envelope payload digest is ordinary SHA-256 of all frames from the first INPUT through COMMIT. No implicit separators, padding, or newline are inserted. The publication system must additionally hash the **entire** file and bind it to an accepted producer receipt; a bare digest is integrity, not authentication.
 
+`source_manifest_for_one` exposes only the first-profile SOURCE-manifest calculation needed to fill required INPUT kind 12. It verifies the supplied trusted source bytes and uses the exact same private SOURCE-frame serializer as `encode`; the driver does not hand-roll a second frame layout. It confers neither compilation success nor producer authority. The independent golden test checks its digest against a separately assembled SOURCE frame and verifies that changed trusted bytes fail.
+
 ## Encoder and decoder algorithms
 
 Both paths use flat owned rows and bounded iterative scans. Pseudocode states the important order of checks; each operation in the implementation uses checked offsets and explicit caller-provided `Limits`.

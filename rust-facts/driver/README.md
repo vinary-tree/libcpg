@@ -1,8 +1,8 @@
-# Pinned Rust source authority for libcpg
+# Pinned Rust source authority and structural inventory for libcpg
 
-This standalone crate is the invocation and source-authority stage of the first libcpg Rust-fact provider. It prepares **one** direct Rust compilation unit using the exact `nightly-2026-09-03` compiler build. It does not extract Copy/Move sites, encode the wire format, publish a Complete artifact, or alter libcpg's root Cargo workspace. Those are distinct downstream responsibilities in pgmcp epic `vinary-g5-rust-compiler-fact-provider` (T3a3, T3a4, and T4b0).
+This standalone crate provides two stages of the first libcpg Rust-fact provider. T3a2 prepares **one** direct Rust compilation unit using the exact `nightly-2026-09-03` compiler build and immutable source bytes. T3a3 inventories compiler-derived Built-MIR body structure and can construct a canonical, in-memory **zero-eligible candidate** through the single existing wire codec. It does not emit nonempty Copy/Move SITE rows, publish a producer-authoritative Complete artifact, or alter libcpg's root Cargo workspace. Terminal publication (T3a4) and SITE emission (T4b0) remain distinct responsibilities in pgmcp epic `vinary-g5-rust-compiler-fact-provider`.
 
-The development profile is host-specific and analysis-only. It is not a product runtime dependency. T3a1 independently verified the **bounded host-service controls and a fixed probe**, not arbitrary Cargo workloads. This task adds a separate, fixed test/Clippy workload and its own complete admission gate in `scripts/qualify.sh`; it reuses the unchanged T3a1 control scripts without claiming that T3a1 admitted this new workload.
+The development profile is host-specific and analysis-only. It is not a product runtime dependency. T3a1 independently verified the **bounded host-service controls and a fixed probe**, not arbitrary Cargo workloads. This task qualifies its own fixed driver-test, Clippy, and wire-test workloads in `scripts/qualify.sh`; it reuses the unchanged T3a1 controls without claiming that T3a1 admitted these new commands.
 
 ![Source authority and preparation flow](docs/source-authority.svg)
 
@@ -63,6 +63,50 @@ A path can change from A to B and back to A between two path hashes. Therefore a
 
 The models and tests are deliberately independent in role. A model-checked gate can still be connected incorrectly to compiler observations, so the known-answer and mutation tests inspect the actual pinned callback path. Conversely, a few passing examples cannot prove the admission conjunction over all Boolean observations. Neither result is a proof that arbitrary rustc internals are stack-safe; the explicit 64 KiB claim concerns this crate's flat owned result and teardown, not rustc's compiler stack.
 
+## Built-MIR structural candidate
+
+An **eligible site** is a Built-MIR HIR-body-owner assignment whose right-hand side is `Rvalue::Use` of `Operand::Copy` or `Operand::Move` of a projection-free local, with a root-context span inside the one verified source blob. An **excluded scanned use** is an observed `Rvalue::Use` Copy/Move outside that precise predicate. A **body inventory** retains the pinned compiler's 16-byte DefPathHash components, a bounded diagnostic label, every observed use's block/statement/source span, statement count, and per-body eligible/excluded counters. These flat records do not contain rustc-private types. `emitted_rows` remains zero here: the nonempty SITE relation belongs to T4b0.
+
+![Bounded structural-inventory and candidate flow](docs/structural-flow.svg)
+
+The in-memory candidate condition is:
+
+```math
+\mathrm{Candidate} \iff \mathrm{FullCompileSuccess} \land \mathrm{IdentityChecked}
+\land \mathrm{WithinCaps} \land \mathrm{VisitedBodies}=\mathrm{BodyCount}
+\land \mathrm{LedgerCount}=\mathrm{BodyCount} \land \mathrm{EligibleSites}=0.
+```
+
+In words, even one eligible direct Copy/Move use makes an empty-SITE candidate invalid. A compiler error after provisional callback rows also forbids it. Zero eligible means complete only for this *specific* predicate; it says nothing about other MIR forms, generic instances, or borrow-checker safety. The candidate has a COMMIT-shaped canonical byte encoding but is held in memory. T3a4 must separately prove terminal publication, resource and process lifecycle, and a producer receipt before a consumer may treat it as authoritative.
+
+The structural algorithm extends the source-authority callback without a second compiler invocation:
+
+```text
+PREPARE_STRUCTURAL(snapshot):
+  capture an allow-listed, bounded environment vector before compilation
+  run the pinned one-file compiler with the owned FileLoader
+  verify SourceMap bytes, then release its read guard before MIR queries
+  enumerate at most 4,096 HIR body owners
+  for each owner, obtain pinned Built MIR and its stable-crate/local hash parts
+  scan at most 32,768 blocks and 1,000,000 statements in total
+  inventory at most 16,384 Copy/Move uses and check local byte spans
+  retain one ledger per body; count eligible and excluded uses
+  continue the same rustc invocation through full compilation
+  reject nonzero exit, missing coverage, cap, or changed environment
+  if any eligible use exists, return typed Incomplete with the inventory
+  hash the bounded pinned sysroot-library manifest and mapped compiler digests
+  derive INPUT-12 through the wire codec's shared SOURCE-frame serializer
+  encode and validate only a zero-SITE structural candidate in memory
+```
+
+The verified [wire codec](../wire/README.md) remains the sole serializer and validator. T3a3 added `source_manifest_for_one` to that codec so the driver need not duplicate SOURCE-frame byte layout merely to populate required INPUT kind 12. The code captures exact argv (including a per-run temporary output path), compiler build and executable digest, target, source path and SHA-256, a conservative digest of all files in the pinned target-library directory, and a mapped-compiler digest manifest. Thus two different temporary output paths are *different* declared input identities; determinism promises byte equality only for the same exact input row multiset, source, and schema, not for superficially equivalent independent invocations.
+
+The fixed test service starts Cargo through `env -i` with explicit nonsecret values. The candidate records only exact allow-listed environment names and values observed before and after compilation; an unknown name, more than 32 entries, a value above 4,096 bytes, or a change during compilation yields typed `UnsupportedIdentity` rather than an inferred empty result. Environment values are not printed in logs. This is a trusted-host development boundary, not a cryptographic claim against a hostile kernel or concurrently replaced toolchain. The current target-library manifest is a flat, sorted, bounded file inventory (at most 4,096 files, 512 MiB each, 2 GiB total); it is recomputed rather than silently relying on a stale process cache.
+
+[`RustFactsStructural.tla`](../../formal/tla/RustFactsStructural.tla) checks the terminal/zero-eligible gate over 240 distinct states for three abstract bodies; [`RustFactsStructural.v`](../../formal/rocq/RustFactsStructural.v) proves arbitrary-count soundness, completeness, and that a failed compile or nonzero eligible count forbids the candidate. [`tests/structural_gate.rs`](tests/structural_gate.rs) maps those invariants to 4,320 exhaustive finite cases and two 512-case generated families, then exercises actual pinned-MIR zero, Copy, Move, and E0382 fixtures. The zero fixture independently assembles every INPUT/SOURCE/BODY/LEDGER/COMMIT frame, recomputes the source-manifest and unit-identity digests, and compares the entire envelope byte-for-byte with the compiler-produced candidate. Its INPUT oracle checks the fixed invocation grammar, pinned build and library digests, edition/config, target, actual argv, bounded environment, and an independently traversed target-library manifest. It also checks source-byte mismatch, changed compiler/target/edition/argv identity, and canonical equality after real two-body row reordering. The existing wire suite covers malformed frames, duplicate/dangling identities, limits, and independent golden bytes; the structural unit suite drops a maximal flat 4,096-body inventory on a 64 KiB worker stack. No such test is presented as a proof of rustc's internal native-stack behavior.
+
+The MIR scanner calls one checked-counter function for body, block, statement, and observed-use admission. Its exact-cap, one-over, overflow, and 512 generated checks exercise the same boundary implementation as the compiler scan; the independent fixture oracle also caps its own sysroot and environment traversals before hashing.
+
 ## Failure semantics and security
 
 `SourceSnapshot::capture` returns a typed error before invoking rustc for unsupported compiler expectations, target/cfg, direct or canonicalized build-script filename, source representation, source size, or unsupported source constructs. `prepare` fails closed for linked/executable/mapped-library identity mismatch, an attempted external read, nonzero compiler exit, absent root read, mismatched local SourceMap bytes, unsupported effective target/cfg, or incomplete cleanup. It never converts such a failure into an empty complete table. The `/proc/self/maps` path-and-file-hash check attests loaded-library selection and current on-disk bytes in this trusted Linux development profile; it does **not** claim to prove immutable in-memory DSO bytes against a hostile kernel or concurrent toolchain replacement.
@@ -77,7 +121,7 @@ In this task-addressable worktree, after committing a clean source boundary:
 rust-facts/driver/scripts/qualify.sh
 ```
 
-The script checks the exact commit and unchanged verified T3a1 control scripts, compares both NUL-delimited service argv and inner Cargo argv to fixed expected commands, runs offline one-job tests and Clippy in separate bounded services, replays TLC and Rocq from a private copy, checks formatting, the diff, and pgmcp's bug gate, compares the primary libcpg, verified wire, verified profile, and task worktree hashes before/after, checks the entire T3a1 effective limit set plus network namespace, service/capture/cleanup status, and produces a lossless SHA-256-verified archive under `/tmp`. Its archive path and digest are review evidence for the exact commit. Compiler and test outputs are never inferred from an uncaptured terminal tail.
+The script checks the exact commit and unchanged verified T3a1 control scripts, compares both NUL-delimited service argv and inner Cargo argv to fixed expected commands, runs offline one-job driver tests, Clippy, and wire tests in separate bounded services, replays both TLC/Rocq models from a private copy, checks formatting, the diff, and pgmcp's bug gate, compares the primary libcpg, verified wire/profile/source, and task worktree hashes before/after, checks the entire T3a1 effective limit set plus network namespace, service/capture/cleanup status, and produces a lossless SHA-256-verified archive under `/tmp`. Its archive path and digest are review evidence for the exact commit. Compiler and test outputs are never inferred from an uncaptured terminal tail.
 
 An application embedding this analysis crate uses its typed API rather than passing ad hoc rustc flags:
 
@@ -93,4 +137,4 @@ fn prepare_one(path: PathBuf) -> Result<[u8; 32], Box<dyn std::error::Error>> {
 }
 ```
 
-The verified [wire codec](../wire/README.md) consumes trusted source bytes but never authenticates their origin. T3a3 may extend this driver's internal callback to enumerate structural compiler facts without exporting rustc-private types. T3a4 must separately wait for successful terminal compilation and bind a producer receipt before any Complete artifact is published. This separation prevents a valid byte encoding from being mistaken for a compiler-authoritative result.
+`prepare_structural` is the bounded, in-memory extension; `prepare` remains the source-authority-only API. The wire codec consumes trusted bytes but does not authenticate their origin. T3a4 must separately bind a producer receipt and atomically publish only after its own lifecycle checks; this separation prevents valid bytes from being mistaken for a compiler-authoritative release result.

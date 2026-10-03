@@ -3,7 +3,7 @@
 set -euo pipefail
 
 (( $# == 1 )) || exit 2
-case $1 in test|clippy) mode=$1 ;; *) exit 2 ;; esac
+case $1 in test|clippy|wire) mode=$1 ;; *) exit 2 ;; esac
 
 driver_dir=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 worktree=$(git -C "$driver_dir" rev-parse --show-toplevel)
@@ -20,17 +20,30 @@ systemctl --user show "$unit" \
     -p KillMode -p LimitNOFILE -p LimitFSIZE -p LimitCORE \
     -p TemporaryFileSystem
 
-export RUSTFLAGS=-Cprefer-dynamic
-export PROPTEST_RNG_SEED=9232
 manifest="$driver_dir/Cargo.toml"
+wire_manifest="$worktree/rust-facts/wire/Cargo.toml"
+clean_env=(/usr/bin/env -i
+    HOME=/home/dylon
+    PATH=/home/dylon/.cargo/bin:/usr/bin:/bin
+    CARGO_HOME=/home/dylon/.cargo
+    RUSTUP_HOME=/home/dylon/.rustup
+    CARGO_TARGET_DIR=/tmp/cargo-target
+    RUSTFLAGS=-Cprefer-dynamic
+    PROPTEST_RNG_SEED=9232
+    LANG=C
+    LC_ALL=C)
 case $mode in
     test)
-        argv=(/home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo test
+        argv=("${clean_env[@]}" /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo test
             --offline -j 1 --manifest-path "$manifest" -- --test-threads=1)
         ;;
     clippy)
-        argv=(/home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo clippy
+        argv=("${clean_env[@]}" /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo clippy
             --offline -j 1 --manifest-path "$manifest" --all-targets -- -D warnings)
+        ;;
+    wire)
+        argv=("${clean_env[@]}" /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo test
+            --offline -j 1 --manifest-path "$wire_manifest" -- --test-threads=1)
         ;;
 esac
 printf 'COMMAND_ARGV_NUL_BASE64=%s\n' "$(printf '%s\0' "${argv[@]}" | base64 -w0)"

@@ -1,7 +1,26 @@
 use libcpg_rust_fact_wire::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource, decode,
-    encode,
+    encode, source_manifest_for_one,
 };
+
+#[test]
+fn one_source_manifest_helper_matches_independent_golden_and_rejects_wrong_bytes() {
+    let (_, artifact, trusted) = independent_golden();
+    let digest = source_manifest_for_one(&artifact.sources[0], &trusted, &Limits::local_test())
+        .expect("golden source manifest");
+    let expected = artifact
+        .inputs
+        .iter()
+        .find(|input| input.kind == 12)
+        .expect("INPUT 12");
+    assert_eq!(digest.as_slice(), expected.value.as_slice());
+    let mut corrupted = trusted;
+    corrupted.bytes[0] ^= 1;
+    assert_eq!(
+        source_manifest_for_one(&artifact.sources[0], &corrupted, &Limits::local_test()),
+        Err(Error::SourceMismatch)
+    );
+}
 use sha2::{Digest, Sha256};
 
 fn sha(data: &[u8]) -> [u8; 32] {
