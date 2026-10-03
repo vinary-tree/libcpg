@@ -35,6 +35,15 @@ run_expected positive 0 "$script_dir/qualify_profile.sh" positive
 run_expected invalid 125 "$script_dir/qualify_profile.sh" invalid
 run_expected wrong-mode 2 "$script_dir/qualify_profile.sh" unsupported
 run_expected wrong-argv 2 "$script_dir/qualify_profile.sh" positive extra
+# Evaluated by the new, stack-limited Bash process, not by this suite.
+# shellcheck disable=SC2016
+small_stack_program='ulimit -s 64; printf "STACK_KIB=%s\n" "$(ulimit -s)"; exec /usr/bin/bash "$@"'
+small_stack_argv=(/usr/bin/bash -c "$small_stack_program" profile-small-stack
+    "$script_dir/profile_gate.sh" reserve 33554432 33554432
+    20971520 20971520 8388608 8388608)
+printf '%s\0' "${small_stack_argv[@]}" > "$control_dir/small-stack.argv0"
+run_expected small-stack 0 "${small_stack_argv[@]}"
+grep -Fxq 'STACK_KIB=64' "$control_dir/small-stack.wrapper.log"
 mkdir "$control_dir/empty-rustup"
 run_rejected wrong-toolchain /usr/bin/env "RUSTUP_HOME=$control_dir/empty-rustup" \
     "$script_dir/qualify_profile.sh" positive

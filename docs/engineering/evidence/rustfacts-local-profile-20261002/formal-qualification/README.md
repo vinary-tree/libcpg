@@ -37,11 +37,11 @@ with the source files before its SHA-256 was recorded.
 [The TLA+ model](../../../../../formal/tla/RustFactsLocalProfile.tla)
 separately varies 11 Boolean observations: three reserves, compiler and
 source identity, service and capture success, overflow and cancellation,
-descendant cleanup, and evidence completeness. It models Ready, reserve
-check, identity check, execution, and mutually exclusive terminal states.
+descendant cleanup, and evidence completeness. It models Ready, identity
+check, reserve check, execution, and mutually exclusive terminal states.
 Its safety invariants require every gate for admission. Weak fairness also
 checks eventual termination of this finite decision protocol. TLC explored
-4,480 distinct reachable states at depth five with no violation; this is
+4,736 distinct reachable states at depth five with no violation; this is
 exhaustive over the model's 2,048 Boolean input assignments, not over all
 possible operating-system executions.
 
@@ -80,7 +80,7 @@ a private temporary directory against the actual source-byte validator.
 | Formal obligation | Executable check | Live evidence |
 | --- | --- | --- |
 | `AdmittedRequiresReserves`; `reserves_sound` | Generated reserve comparisons, each one-below boundary | Three synthetic low-reserve rejects plus fresh readings before every service |
-| `AdmittedRequiresIdentity`; `admit_rejects_missing_gate` | All missing-flag cases; byte mutation of each fixture | Fixed source SHA-256, pinned `rustc -vV` and binary hashes, wrong CLI/toolchain rejects |
+| `AdmittedRequiresIdentity`; `admit_rejects_missing_gate` | All missing-flag cases; byte mutation of each fixture | Fixed source SHA-256, pinned `rustc -vV` and binary hashes, wrong CLI/toolchain rejects; full protected-file hashes before/after |
 | `AdmittedRequiresServiceAndCapture` | All four zero/nonzero exit classes | Positive zero/zero; invalid compiler 101/0; stdout 0/153 rejected by wrapper 126 |
 | `AdmittedExcludesOverflowAndCancel` | Exhaustive Boolean terminal combinations | 64 MiB file limit, 1 MiB complete console-log cap, explicit cancellation |
 | `AdmittedRequiresCleanupAndEvidence` | Each cleanup/evidence flag negated | Service invocation/cgroup checks, child cleanup, SHA-256 archive and byte comparison |
@@ -127,7 +127,12 @@ CPU, 128 tasks, 900 seconds, 10-second stop timeout, control-group kill,
 8 GiB private temporary filesystem. The host console sink is capped at
 1 MiB separately. The service logs its effective cgroup and file limits,
 unit properties, invocation ID, compiler/fixture hashes, fixed invocation
-digest, Built-MIR body count, runtime, and peak memory/swap. The wrapper
+digest, Built-MIR body count, runtime, and peak memory/swap. Both the probe
+build and compiler-query argv are serialized as NUL-delimited bytes and
+Base64-encoded in the capped log, alongside independently recomputable
+SHA-256 digests. Pre/post worktree snapshots hash every tracked and
+non-ignored untracked file, including an already-dirty `Cargo.lock`, not
+merely Git status labels. The wrapper
 records its own status separately from the service and sink statuses.
 
 ## Reproduction and preserved evidence
@@ -162,7 +167,9 @@ sink stopped at exactly 1,048,576 bytes and exited 153; the wrapper
 returned 126 and rejected it. The deliberate crash returned nonzero;
 `coredumpctl` recorded `COREFILE none` for its exact PID. Cancellation
 removed the observed child PID. The three one-unit-low reserve controls
-each returned 125. The three archives were byte-compared before their
+each returned 125. The 64 KiB stack smoke records its exact NUL-delimited
+command, measured stack limit and zero exit in the controls archive. The
+three archives were byte-compared before their
 digests were recorded. The positive archive's manifest includes literal
 NUL-delimited service argv, SHA-256 identities, pre/post protected
 worktree states, invocation ID, effective limits, and all terminal exits.

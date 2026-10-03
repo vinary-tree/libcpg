@@ -35,14 +35,19 @@ systemctl --user show "$unit" \
     -p KillMode -p LimitNOFILE -p LimitFSIZE -p LimitCORE \
     -p TemporaryFileSystem
 
-/home/dylon/.cargo/bin/rustup run nightly-2026-09-03 rustc \
-    "$scratch/typed_probe.rs" -o "$scratch/typed_probe" -C prefer-dynamic
+build_argv=(/home/dylon/.cargo/bin/rustup run nightly-2026-09-03 rustc
+    "$scratch/typed_probe.rs" -o "$scratch/typed_probe" -C prefer-dynamic)
+printf 'BUILD_ARGV_NUL_BASE64=%s\n' "$(printf '%s\0' "${build_argv[@]}" | base64 -w0)"
+printf 'BUILD_ARGV_NUL_SHA256=%s\n' "$(printf '%s\0' "${build_argv[@]}" | sha256sum | cut -d' ' -f1)"
+"${build_argv[@]}"
 printf 'PROBE_BINARY_SHA256=%s\n' "$(sha256sum "$scratch/typed_probe" | cut -d' ' -f1)"
 sysroot=$(/home/dylon/.cargo/bin/rustup run nightly-2026-09-03 rustc --print sysroot)
 [[ $sysroot == /home/dylon/.rustup/toolchains/nightly-2026-09-03-x86_64-unknown-linux-gnu ]] || exit 125
 export LD_LIBRARY_PATH="$sysroot/lib:$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib"
 printf 'LD_LIBRARY_PATH=%s\n' "$LD_LIBRARY_PATH"
-printf 'COMPILER_ARGV_NUL_SHA256=%s\n' "$(printf '%s\0' "$scratch/typed_probe" --crate-type lib --edition 2024 --emit metadata "$scratch/$fixture" -o "$scratch/result.rmeta" | sha256sum | cut -d' ' -f1)"
-"$scratch/typed_probe" --crate-type lib --edition 2024 --emit metadata \
-    "$scratch/$fixture" -o "$scratch/result.rmeta"
+query_argv=("$scratch/typed_probe" --crate-type lib --edition 2024
+    --emit metadata "$scratch/$fixture" -o "$scratch/result.rmeta")
+printf 'COMPILER_ARGV_NUL_BASE64=%s\n' "$(printf '%s\0' "${query_argv[@]}" | base64 -w0)"
+printf 'COMPILER_ARGV_NUL_SHA256=%s\n' "$(printf '%s\0' "${query_argv[@]}" | sha256sum | cut -d' ' -f1)"
+"${query_argv[@]}"
 printf 'OUTPUT_SHA256=%s\n' "$(sha256sum "$scratch/result.rmeta" | cut -d' ' -f1)"

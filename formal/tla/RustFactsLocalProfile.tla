@@ -8,7 +8,7 @@ independently, including inconsistent failure observations, so the model
 checks that no single success signal can override another failed gate.
 ***************************************************************************)
 
-Phases == {"Ready", "PreflightPassed", "IdentityPassed", "Executed",
+Phases == {"Ready", "IdentityPassed", "PreflightPassed", "Executed",
            "Admitted", "Rejected"}
 
 VARIABLES phase, memoryOK, rootDiskOK, tempDiskOK, compilerOK, sourceOK,
@@ -44,18 +44,18 @@ Inputs == <<memoryOK, rootDiskOK, tempDiskOK, compilerOK, sourceOK,
             serviceOK, captureOK, overflowed, cancelled, childrenGone,
             evidenceOK>>
 
-Preflight ==
-    /\ phase = "Ready"
-    /\ phase' = IF ReservesOK THEN "PreflightPassed" ELSE "Rejected"
-    /\ UNCHANGED Inputs
-
 CheckIdentity ==
-    /\ phase = "PreflightPassed"
+    /\ phase = "Ready"
     /\ phase' = IF IdentityOK THEN "IdentityPassed" ELSE "Rejected"
     /\ UNCHANGED Inputs
 
-Execute ==
+Preflight ==
     /\ phase = "IdentityPassed"
+    /\ phase' = IF ReservesOK THEN "PreflightPassed" ELSE "Rejected"
+    /\ UNCHANGED Inputs
+
+Execute ==
+    /\ phase = "PreflightPassed"
     /\ phase' = "Executed"
     /\ UNCHANGED Inputs
 
@@ -65,9 +65,9 @@ Finalize ==
                  THEN "Admitted" ELSE "Rejected"
     /\ UNCHANGED Inputs
 
-Next == Preflight \/ CheckIdentity \/ Execute \/ Finalize
-Spec == Init /\ [][Next]_vars /\ WF_vars(Preflight) /\
-        WF_vars(CheckIdentity) /\ WF_vars(Execute) /\ WF_vars(Finalize)
+Next == CheckIdentity \/ Preflight \/ Execute \/ Finalize
+Spec == Init /\ [][Next]_vars /\ WF_vars(CheckIdentity) /\
+        WF_vars(Preflight) /\ WF_vars(Execute) /\ WF_vars(Finalize)
 
 TypeOK == phase \in Phases
 AdmittedRequiresReserves == phase = "Admitted" => ReservesOK
