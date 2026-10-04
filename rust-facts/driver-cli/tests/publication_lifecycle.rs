@@ -4,7 +4,7 @@
 extern crate rustc_driver;
 
 use libcpg_rust_fact_driver::verify_published;
-use libcpg_rust_fact_wire::TrustedSource;
+use libcpg_rust_fact_wire::{Limits, TrustedSource, decode};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -106,25 +106,52 @@ fn successful_full_compile_atomically_publishes_verifiable_receipt() {
 }
 
 #[test]
-fn compiler_and_eligibility_failures_never_publish() {
-    for (source, expected) in [
-        (b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(), "EligibleSites"),
+fn copy_and_move_publish_only_after_full_compile_with_verifiable_sites() {
+    for (source, expected_relation) in [
+        (
+            b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(),
+            1,
+        ),
         (
             b"pub struct Owned(pub String); pub fn move_once(x: Owned) -> Owned { let y = x; y }\n"
                 .as_slice(),
-            "EligibleSites",
-        ),
-        (
-            b"pub struct NotCopy(pub String); pub fn invalid(x: NotCopy) { let y = x; let z = x; drop((y, z)); }\n".as_slice(),
-            "CompilerFailed",
+            2,
         ),
     ] {
         let (_temporary, source_path, output_dir) = fixture(source);
         let output = publish(&source_path, &output_dir, None);
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
-        assert!(complete_files(&output_dir).is_empty());
+        assert!(output.status.success(), "{output:?}");
+        let files = complete_files(&output_dir);
+        assert_eq!(files.len(), 1);
+        let trusted = TrustedSource {
+            path_label: fs::canonicalize(&source_path)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            bytes: source.to_vec(),
+        };
+        let published = verify_published(&files[0], &trusted, worker_digest()).unwrap();
+        assert_eq!(published.path(), files[0]);
+        let receipt = fs::read(&files[0]).unwrap();
+        let artifact = decode(&receipt[144..], &[trusted], &Limits::local_test()).unwrap();
+        assert!(
+            artifact
+                .sites
+                .iter()
+                .any(|site| site.relation == expected_relation)
+        );
     }
+}
+
+#[test]
+fn compiler_failure_after_provisional_scan_never_publishes() {
+    let source = b"pub struct NotCopy(pub String); pub fn invalid(x: NotCopy) { let y = x; let z = x; drop((y, z)); }\n";
+    let (_temporary, source_path, output_dir) = fixture(source);
+    let output = publish(&source_path, &output_dir, None);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("CompilerFailed"));
+    assert!(complete_files(&output_dir).is_empty());
 }
 
 #[test]

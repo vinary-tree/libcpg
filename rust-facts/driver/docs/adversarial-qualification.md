@@ -1,5 +1,14 @@
 # Isolated Rust-fact driver: adversarial qualification
 
+> Historical evidence boundary: this ledger records the T3a5 zero-eligible
+> implementation at commit `e4002260450158926213295083c9e66300e1d0ab`.
+> Some named tests have been revised in this T4b0a worktree to accept the
+> first supported nonempty SITE rows. Reconstruct this historical ledger with
+> `git show` at that exact T3a5 commit; do not treat its Copy/Move-negative
+> expectations as the current producer contract. The current contract and
+> invariant-to-property coverage are in
+> [first-site-invariants.md](first-site-invariants.md).
+
 This document is the requirement-to-test ledger for the **T3a5 isolated
 one-file driver**. It qualifies the exact pinned structural/zero-eligible
 profile, not general MIR fact extraction or integration into the primary
@@ -112,8 +121,10 @@ evidence. A reviewer must independently reconstruct this matrix, rerun the
 suite on the exact commit, and record any unsupported or untested path as
 unknown rather than claiming a pass.
 
-This is isolated development evidence. Non-empty Copy/Move SITE rows belong
-to T4b0. Post-merge compatibility and release evidence belong to #7757;
+This is historical isolated development evidence. Non-empty Copy/Move SITE
+rows are implemented by the separate T4b0a source task; post-merge
+qualification remains with its T4b0 parent. Earlier driver post-merge
+compatibility and release evidence belong to #7757;
 G10 owns product policy. The local 64 KiB tests cover crate-owned arbitrary
 depth and destruction only; they cannot establish a stack bound for rustc's
 private native implementation.

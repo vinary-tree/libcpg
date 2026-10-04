@@ -9,3 +9,6 @@ description = "Bounded, canonical LCPG-RustFacts v1 wire codec"
 
 [dependencies]
 sha2 = "=0.10.9"
+
+[dev-dependencies]
+proptest = "=1.11.0"

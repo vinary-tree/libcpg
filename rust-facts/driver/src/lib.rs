@@ -1,7 +1,7 @@
 #![feature(rustc_private)]
 //! One-file pinned-rustc authority, bounded structural inventory, and
-//! supervised terminal publication for the zero-eligible development profile.
-//! Copy/Move SITE extraction remains a separate step.
+//! supervised terminal publication for the direct-local Built-MIR Copy/Move
+//! first-site profile.
 
 extern crate rustc_driver;
 extern crate rustc_interface;
@@ -18,6 +18,38 @@ pub use publication::{
 pub use structural::{
     BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,
 };
+
+/// Compiler operand class before the first-site support predicate is applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteOperand {
+    Copy,
+    Move,
+    Other,
+}
+
+/// Owned first-site admission observations; no caller-supplied predicate can
+/// attest a compiler run or construct a producer receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SitePredicate {
+    pub operand: SiteOperand,
+    pub projection_empty: bool,
+    pub direct_local: bool,
+    pub root_span: bool,
+    pub span_bounded: bool,
+}
+
+/// Relation 1 (Copy) or 2 (Move), or None when any support guard fails.
+#[must_use]
+pub fn classify_first_site(site: SitePredicate) -> Option<u8> {
+    if !(site.projection_empty && site.direct_local && site.root_span && site.span_bounded) {
+        return None;
+    }
+    match site.operand {
+        SiteOperand::Copy => Some(1),
+        SiteOperand::Move => Some(2),
+        SiteOperand::Other => None,
+    }
+}
 
 use rustc_driver::{Callbacks, Compilation, catch_with_exit_code, run_compiler};
 use rustc_interface::interface::{Compiler, Config};
@@ -788,6 +820,34 @@ pub fn structural_candidate(observations: StructuralObservations) -> bool {
         && observations.visited_bodies == observations.body_count
         && observations.ledger_count == observations.body_count
         && observations.eligible_sites == 0
+}
+
+/// Pure first-site post-compilation gate specified by
+/// `formal/rocq/RustFactsFirstSite.v`. This is not a compiler credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstSiteObservations {
+    pub full_compilation_success: bool,
+    pub identity_checked: bool,
+    pub within_caps: bool,
+    pub source_checked: bool,
+    pub canonical_wire: bool,
+    pub body_count: usize,
+    pub visited_bodies: usize,
+    pub ledger_count: usize,
+    pub eligible_sites: u64,
+    pub emitted_rows: u64,
+}
+
+#[must_use]
+pub fn complete_first_site(observations: FirstSiteObservations) -> bool {
+    observations.full_compilation_success
+        && observations.identity_checked
+        && observations.within_caps
+        && observations.source_checked
+        && observations.canonical_wire
+        && observations.visited_bodies == observations.body_count
+        && observations.ledger_count == observations.body_count
+        && observations.emitted_rows == observations.eligible_sites
 }
 
 #[cfg(test)]

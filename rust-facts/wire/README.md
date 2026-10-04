@@ -2,7 +2,7 @@
 
 This standalone Rust crate encodes and decodes the first, deliberately narrow compiler-fact interchange for libcpg. It is a **portable byte-format component**, not a compiler driver, graph builder, authentication mechanism, or proof that compilation succeeded. It is intentionally a nested Cargo workspace so developing it does not change libcpg's root manifest, lockfile, or public API while other worktrees are active.
 
-The normative planning contract is pgmcp work item `vinary-g5-rustfacts-t2-flat-schema`, progress notes 15032–15042. The current source-only task is `vinary-g5-rustfacts-t3a0-wire-codec`. The pinned rustc driver, terminal publication, independent producer receipt, graph join, and query strengthening are separate downstream tasks. In particular, accepting bytes through `decode` never upgrades a source-only advisory result to an exact compiler result.
+The normative schema contract is pgmcp work item `vinary-g5-rustfacts-t2-flat-schema`, progress notes 15032–15042; the codec originated in source task `vinary-g5-rustfacts-t3a0-wire-codec`. The adjacent [pinned driver](../driver/README.md) and its [first-site semantics](../driver/docs/first-site-invariants.md) now supply a narrowly scoped compiler producer and terminal receipt. Graph reconciliation and query strengthening remain separate downstream tasks. Accepting bytes through `decode` never upgrades a source-only advisory result to an exact compiler result.
 
 ![Wire validation and authority boundary](docs/wire-flow.svg)
 
@@ -59,7 +59,7 @@ DECODE(bytes, trusted source, limits):
   return integrity-checked rows, without conferring producer authority
 ```
 
-Sorting and teardown have no recursion over rows: the encoder's heapsort is iterative, and the decoder scans frames with checked offsets. Native call depth is independent of row count; accepted sizes are bounded by explicit caps. The test suite runs a 1,000-site encode/decode/error teardown on an ordinary 64 KiB worker stack. This claim does **not** cover rustc-internal recursion or any future graph join.
+Sorting and teardown have no recursion over rows: the encoder's heapsort is iterative, and the decoder scans frames with checked offsets. Parsing returns its owned row table before canonical re-encoding begins; an explicit non-inlined parse boundary prevents the parser and encoder's fixed stack frames from nesting. Native call depth is independent of row count; accepted sizes are bounded by explicit caps. The codec suite runs a 1,000-site encode/decode/error teardown on an ordinary 64 KiB worker stack, and the first-site driver suite tests 16,384 rows through candidate assembly, canonical decode, and teardown on the same stack size. This claim does **not** cover rustc-internal recursion or any future graph join.
 
 `Limits::local_test()` is an intentionally small **test** profile, not an automatically accepted production budget. Callers must choose limits deliberately; no unbounded default or silent enlargement exists. Oversize, malformed, incomplete, unsupported, noncanonical, source-mismatched, and integrity-failed artifacts return typed errors, never an empty complete table. The tested offline Cargo commands use the separately admitted `libcpg-wire-small-v1` resource profile; passing them does not qualify pinned rustc or product/provider execution.
 
@@ -83,4 +83,4 @@ The independent test builder constructs a complete synthetic artifact field by f
 
 ## Relationship to the compiler
 
-The first producer is planned against the exact pinned nightly documented in the libcpg feasibility report and pgmcp T1a, not against arbitrary current rustc internals. The [Rust Compiler Guide on MIR passes](https://rustc-dev-guide.rust-lang.org/mir/passes.html) explains why MIR phase matters; this codec encodes Built phase only. A later source-compatible change must carry new capability and regression evidence. Incompatible required additions or a changed meaning of an existing field require a new major version, not an optimistic minor-version parse.
+The first producer uses the exact pinned nightly documented in the libcpg feasibility report and pgmcp T1a, not arbitrary current rustc internals. The [Rust Compiler Guide on MIR passes](https://rustc-dev-guide.rust-lang.org/mir/passes.html) explains why MIR phase matters; this codec encodes Built phase only. A later source-compatible change must carry new capability and regression evidence. Incompatible required additions or a changed meaning of an existing field require a new major version, not an optimistic minor-version parse.

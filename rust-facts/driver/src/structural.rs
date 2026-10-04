@@ -1,14 +1,16 @@
 //! Bounded Built-MIR inventory and one-codec structural candidate construction.
-//! No SITE relation is emitted here. A candidate remains an in-memory value;
-//! terminal publication and producer attestation belong to T3a4.
+//! Direct-local Copy/Move SITE rows are emitted only after full compilation.
+//! A candidate remains an in-memory value; terminal publication and producer
+//! attestation remain a separate boundary.
 
 use super::{
-    DriverError, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256, PINNED_RUSTC_SHA256, PINNED_SYSROOT,
-    PINNED_VERSION, PreparedCompilation, SOURCE_CAP, SourceSnapshot, StructuralObservations,
-    structural_candidate,
+    DriverError, FirstSiteObservations, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256,
+    PINNED_RUSTC_SHA256, PINNED_SYSROOT, PINNED_VERSION, PreparedCompilation, SOURCE_CAP,
+    SiteOperand, SitePredicate, SourceSnapshot, classify_first_site, complete_first_site,
 };
 use libcpg_rust_fact_wire::{
-    Artifact, Body, Input, Ledger, Limits, Source, TrustedSource, encode, source_manifest_for_one,
+    Artifact, Body, Input, Ledger, Limits, Site, Source, TrustedSource, encode,
+    source_manifest_for_one,
 };
 use rustc_middle::mir::{Operand, Rvalue, StatementKind};
 use rustc_middle::ty::TyCtxt;
@@ -43,6 +45,8 @@ pub struct UseObservation {
     pub statement_index: u32,
     pub source_range: Option<(u64, u64)>,
     pub eligible: bool,
+    pub relation: Option<u8>,
+    pub local_id: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +65,7 @@ pub(crate) struct Inventory {
     pub observed_uses: usize,
 }
 
-/// A canonical, fully compiled zero-eligible *candidate*, not a published or
+/// A canonical, fully compiled direct-local Copy/Move *candidate*, not a published or
 /// authenticated fact artifact. Its fields cannot be fabricated by callers.
 #[derive(Clone, Debug)]
 pub struct StructuralCandidate {
@@ -88,7 +92,7 @@ impl StructuralCandidate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IncompleteReason {
     CompilerFailed,
-    EligibleSites,
+    SiteCoverageMismatch,
     UnsupportedIdentity,
 }
 
@@ -178,13 +182,22 @@ pub(crate) fn scan(tcx: TyCtxt<'_>, snapshot: &SourceSnapshot) -> Result<Invento
                 let (_, Rvalue::Use(operand, _)) = &**assignment else {
                     continue;
                 };
-                let place = match operand {
-                    Operand::Copy(place) | Operand::Move(place) => place,
+                let (place, kind) = match operand {
+                    Operand::Copy(place) => (place, SiteOperand::Copy),
+                    Operand::Move(place) => (place, SiteOperand::Move),
                     _ => continue,
                 };
                 total_uses = checked_next(total_uses, OBSERVED_USE_CAP)?;
                 let source_range = local_source_range(tcx, snapshot, statement.source_info.span);
-                let eligible = place.projection.is_empty() && source_range.is_some();
+                let relation = classify_first_site(SitePredicate {
+                    operand: kind,
+                    projection_empty: place.projection.is_empty(),
+                    direct_local: true,
+                    root_span: !statement.source_info.span.is_dummy()
+                        && statement.source_info.span.ctxt().is_root(),
+                    span_bounded: source_range.is_some(),
+                });
+                let eligible = relation.is_some();
                 if eligible {
                     total_eligible = total_eligible
                         .checked_add(1)
@@ -201,12 +214,17 @@ pub(crate) fn scan(tcx: TyCtxt<'_>, snapshot: &SourceSnapshot) -> Result<Invento
                         .checked_add(1)
                         .ok_or(DriverError::ResourceLimit)?;
                 }
+                row.uses
+                    .try_reserve(1)
+                    .map_err(|_| DriverError::ResourceLimit)?;
                 row.uses.push(UseObservation {
                     basic_block,
                     statement_index: u32::try_from(statement_index)
                         .map_err(|_| DriverError::ResourceLimit)?,
                     source_range,
                     eligible,
+                    relation,
+                    local_id: eligible.then(|| place.local.as_u32()),
                 });
             }
         }
@@ -367,6 +385,7 @@ const ALLOWED_ENV: &[&str] = &[
     "RUST_RECURSION_COUNT",
     "SSL_CERT_DIR",
     "SSL_CERT_FILE",
+    "TMPDIR",
 ];
 
 pub(crate) fn sanitized_environment() -> Result<Vec<(String, Vec<u8>)>, DriverError> {
@@ -421,25 +440,9 @@ fn encode_environment(name: &str, value: &[u8]) -> Result<Vec<u8>, DriverError> 
 
 pub(crate) fn candidate(
     prepared: PreparedCompilation,
-    inventory: Inventory,
+    mut inventory: Inventory,
     expected_environment: &[(String, Vec<u8>)],
 ) -> Result<StructuralOutcome, DriverError> {
-    let count = inventory.bodies.len();
-    let observations = StructuralObservations {
-        body_count: count,
-        visited_bodies: inventory.visited_bodies,
-        ledger_count: count,
-        eligible_sites: inventory.eligible_sites,
-        full_compilation_success: true,
-        identity_checked: true,
-        within_caps: inventory.observed_uses <= OBSERVED_USE_CAP,
-    };
-    if !structural_candidate(observations) {
-        return Ok(StructuralOutcome::Incomplete {
-            reason: IncompleteReason::EligibleSites,
-            bodies: inventory.bodies,
-        });
-    }
     let environment = match sanitized_environment() {
         Ok(rows) if rows == expected_environment => rows,
         Err(_) => {
@@ -515,6 +518,41 @@ pub(crate) fn candidate(
     ));
     inputs.push(input(13, 0, b"23.1.1"));
     inputs.push(input(14, 0, rustc_dev_manifest()?));
+    let mut sites = Vec::new();
+    sites
+        .try_reserve_exact(
+            usize::try_from(inventory.eligible_sites).map_err(|_| DriverError::ResourceLimit)?,
+        )
+        .map_err(|_| DriverError::ResourceLimit)?;
+    for body in &mut inventory.bodies {
+        for use_site in &body.uses {
+            if !use_site.eligible {
+                continue;
+            }
+            let (Some(relation), Some(local_id), Some((start_byte, end_byte))) =
+                (use_site.relation, use_site.local_id, use_site.source_range)
+            else {
+                return Err(DriverError::StructuralEncoding);
+            };
+            sites.push(Site {
+                body_id: body.body.id,
+                basic_block: use_site.basic_block,
+                statement_index: use_site.statement_index,
+                operand_index: 0,
+                local_id,
+                source_id: 0,
+                start_byte,
+                end_byte,
+                relation,
+            });
+            body.ledger.emitted_rows = body
+                .ledger
+                .emitted_rows
+                .checked_add(1)
+                .ok_or(DriverError::ResourceLimit)?;
+        }
+    }
+    let emitted_rows = u64::try_from(sites.len()).map_err(|_| DriverError::ResourceLimit)?;
     let artifact = Artifact {
         minor: 0,
         inputs,
@@ -524,7 +562,7 @@ pub(crate) fn candidate(
             .iter()
             .map(|row| row.body.clone())
             .collect(),
-        sites: Vec::new(),
+        sites,
         ledgers: inventory
             .bodies
             .iter()
@@ -534,6 +572,24 @@ pub(crate) fn candidate(
     };
     let bytes = encode(&artifact, &[trusted], &Limits::local_test())
         .map_err(|_| DriverError::StructuralEncoding)?;
+    let observations = FirstSiteObservations {
+        full_compilation_success: true,
+        identity_checked: true,
+        within_caps: inventory.observed_uses <= OBSERVED_USE_CAP,
+        source_checked: true,
+        canonical_wire: true,
+        body_count: inventory.bodies.len(),
+        visited_bodies: inventory.visited_bodies,
+        ledger_count: artifact.ledgers.len(),
+        eligible_sites: inventory.eligible_sites,
+        emitted_rows,
+    };
+    if !complete_first_site(observations) {
+        return Ok(StructuralOutcome::Incomplete {
+            reason: IncompleteReason::SiteCoverageMismatch,
+            bodies: inventory.bodies,
+        });
+    }
     Ok(StructuralOutcome::Candidate(Box::new(
         StructuralCandidate {
             prepared,
@@ -546,6 +602,8 @@ pub(crate) fn candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{BuildSpec, PinnedCompiler, prepare};
+    use libcpg_rust_fact_wire::decode;
     use proptest::prelude::*;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::symlink;
@@ -649,10 +707,12 @@ mod tests {
         let accepted = validate_environment([
             (OsString::from("PATH"), OsString::from("/bin")),
             (OsString::from("HOME"), OsString::from("/home/test")),
+            (OsString::from("TMPDIR"), OsString::from("/var/tmp")),
         ])
         .unwrap();
         assert_eq!(accepted[0].0, "HOME");
         assert_eq!(accepted[1].0, "PATH");
+        assert_eq!(accepted[2].0, "TMPDIR");
         for entries in [
             vec![(OsString::from("UNKNOWN"), OsString::from("secret"))],
             vec![
@@ -696,6 +756,8 @@ mod tests {
                     statement_index: 0,
                     source_range: Some((0, 1)),
                     eligible: true,
+                    relation: Some(1),
+                    local_id: Some(0),
                 }],
             });
         }
@@ -705,5 +767,77 @@ mod tests {
             .expect("64 KiB worker")
             .join()
             .expect("flat 4,096-body teardown");
+    }
+
+    #[test]
+    fn maximal_first_site_assembly_and_teardown_fit_64k_owned_stack() {
+        let temporary = tempfile::tempdir().expect("private stack fixture");
+        let path = temporary.path().join("unit.rs");
+        fs::write(&path, b"pub fn value() -> u32 { 7 }\n").expect("source fixture");
+        let snapshot = SourceSnapshot::capture(&BuildSpec::one_file(path, PinnedCompiler::CURRENT))
+            .expect("captured source");
+        let prepared = prepare(snapshot).expect("full compile on ordinary compiler stack");
+        let expected_environment = sanitized_environment().expect("admitted environment");
+        let mut uses = Vec::new();
+        uses.try_reserve_exact(OBSERVED_USE_CAP)
+            .expect("bounded fixture allocation");
+        for n in 0..OBSERVED_USE_CAP {
+            uses.push(UseObservation {
+                basic_block: 0,
+                statement_index: n as u32,
+                source_range: Some((0, 1)),
+                eligible: true,
+                relation: Some(1),
+                local_id: Some(n as u32),
+            });
+        }
+        let inventory = Inventory {
+            bodies: vec![BodyInventory {
+                body: Body {
+                    id: 0,
+                    opaque_def_path_hash: [0x5a; 16],
+                    diagnostic_name: "synthetic-stack-fixture".into(),
+                },
+                ledger: Ledger {
+                    body_id: 0,
+                    visited_eligible: OBSERVED_USE_CAP as u64,
+                    emitted_rows: 0,
+                    excluded_scanned_use_sites: 0,
+                },
+                visited_statements: OBSERVED_USE_CAP as u64,
+                uses,
+            }],
+            visited_bodies: 1,
+            eligible_sites: OBSERVED_USE_CAP as u64,
+            observed_uses: OBSERVED_USE_CAP,
+        };
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let StructuralOutcome::Candidate(candidate) =
+                    candidate(prepared, inventory, &expected_environment)
+                        .expect("bounded first-site candidate")
+                else {
+                    panic!("full-coverage synthetic stack fixture must assemble")
+                };
+                let trusted = TrustedSource {
+                    path_label: candidate
+                        .prepared()
+                        .source()
+                        .canonical_path()
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                    bytes: candidate.prepared().snapshot().bytes().to_vec(),
+                };
+                let artifact = decode(candidate.bytes(), &[trusted], &Limits::local_test())
+                    .expect("canonical capped SITE rows");
+                assert_eq!(artifact.sites.len(), OBSERVED_USE_CAP);
+                drop(artifact);
+                drop(candidate);
+            })
+            .expect("64 KiB worker")
+            .join()
+            .expect("all adapter-owned assembly and teardown stay on shallow stack");
     }
 }

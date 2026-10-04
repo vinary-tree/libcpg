@@ -111,7 +111,7 @@ pub enum PublicationReason {
     WorkerFailure,
     CleanupUncertain,
     CompilerFailed,
-    EligibleSites,
+    SiteCoverageMismatch,
     UnsupportedIdentity,
     OutputLimit,
     MalformedOutput,
@@ -682,7 +682,7 @@ fn parse_worker(bytes: &[u8]) -> Result<&[u8], PublicationReason> {
         1 if length >= 96 => Ok(&bytes[WORKER_HEADER..]),
         2 if length == 1 => Err(match bytes[WORKER_HEADER] {
             1 => PublicationReason::CompilerFailed,
-            2 => PublicationReason::EligibleSites,
+            2 => PublicationReason::SiteCoverageMismatch,
             3 => PublicationReason::UnsupportedIdentity,
             _ => PublicationReason::MalformedOutput,
         }),
@@ -716,7 +716,7 @@ fn record(
     Ok(result)
 }
 
-fn check_canonical_zero_wire(
+fn check_canonical_first_site_wire(
     wire: &[u8],
     trusted: &TrustedSource,
 ) -> Result<(), PublicationReason> {
@@ -728,7 +728,7 @@ fn check_canonical_zero_wire(
         &Limits::local_test(),
     )
     .map_err(|_| PublicationReason::WireInvalid)?;
-    if canonical != wire || !artifact.sites.is_empty() || artifact.sources.len() != 1 {
+    if canonical != wire || artifact.sources.len() != 1 {
         return Err(PublicationReason::WireInvalid);
     }
     Ok(())
@@ -784,7 +784,7 @@ pub fn verify_published(
     {
         return Err(PublicationReason::WireInvalid);
     }
-    check_canonical_zero_wire(wire, trusted).map_err(|_| PublicationReason::WireInvalid)?;
+    check_canonical_first_site_wire(wire, trusted).map_err(|_| PublicationReason::WireInvalid)?;
     Ok(PublishedArtifact {
         path: path.to_path_buf(),
         unit_identity,
@@ -949,7 +949,7 @@ pub fn supervise_publication(
                 .to_owned(),
             bytes: snapshot.bytes().to_vec(),
         };
-        check_canonical_zero_wire(wire, &trusted)?;
+        check_canonical_first_site_wire(wire, &trusted)?;
         let record = record(wire, snapshot.bytes(), executable_digest)?;
         publish_record(&directory, &record, cancelled)
     };
@@ -986,7 +986,7 @@ pub fn worker_main(source_path: &Path) -> i32 {
         Ok(StructuralOutcome::Incomplete { reason, .. }) => {
             let code = match reason {
                 IncompleteReason::CompilerFailed => 1,
-                IncompleteReason::EligibleSites => 2,
+                IncompleteReason::SiteCoverageMismatch => 2,
                 IncompleteReason::UnsupportedIdentity => 3,
             };
             worker_frame(2, &[code])

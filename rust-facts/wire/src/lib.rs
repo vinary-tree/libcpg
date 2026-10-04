@@ -735,13 +735,11 @@ fn label(bytes: &[u8], limit: usize) -> Result<String, Error> {
     Ok(s)
 }
 
-/// Decode only a complete canonical artifact, with an explicit trusted source snapshot.
-/// The result remains *unauthenticated* until a separate producer receipt is checked.
-pub fn decode(
-    bytes: &[u8],
-    trusted_sources: &[TrustedSource],
-    limits: &Limits,
-) -> Result<Artifact, Error> {
+/// Parse and validate the bounded frame structure before canonical re-encoding.
+/// Keep this frame separate from `encode`: both functions have substantial fixed
+/// stack use, and nested execution would violate the small-stack decoder contract.
+#[inline(never)]
+fn parse_frame_artifact(bytes: &[u8], limits: &Limits) -> Result<(Artifact, [u8; 32]), Error> {
     cap(bytes.len(), limits.artifact_bytes, "artifact bytes")?;
     if bytes.len() < HEADER_BYTES {
         return Err(Error::Truncated);
@@ -974,7 +972,7 @@ pub fn decode(
     if c.take(32)? != unit_digest {
         return Err(Error::Integrity("unit identity"));
     }
-    let manifest = c.take(32)?;
+    let manifest: [u8; 32] = c.take(32)?.try_into().map_err(|_| Error::Truncated)?;
     if c.u32()? != 0 || c.u16()? != 1 || c.u16()? != 1 {
         return Err(Error::Incomplete);
     }
@@ -996,6 +994,17 @@ pub fn decode(
         return Err(Error::Incomplete);
     }
     c.finish()?;
+    Ok((a, manifest))
+}
+
+/// Decode only a complete canonical artifact, with an explicit trusted source snapshot.
+/// The result remains *unauthenticated* until a separate producer receipt is checked.
+pub fn decode(
+    bytes: &[u8],
+    trusted_sources: &[TrustedSource],
+    limits: &Limits,
+) -> Result<Artifact, Error> {
+    let (a, manifest) = parse_frame_artifact(bytes, limits)?;
     let canonical = encode(&a, trusted_sources, limits)?;
     if canonical != bytes {
         return Err(Error::NonCanonical);
@@ -1004,7 +1013,7 @@ pub fn decode(
     if a.inputs
         .iter()
         .find(|i| i.kind == 12)
-        .is_none_or(|i| i.value != manifest)
+        .is_none_or(|i| i.value.as_slice() != manifest.as_slice())
     {
         return Err(Error::Integrity("source manifest"));
     }

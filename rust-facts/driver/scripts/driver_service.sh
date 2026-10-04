@@ -20,6 +20,16 @@ systemctl --user show "$unit" \
     -p KillMode -p LimitNOFILE -p LimitFSIZE -p LimitCORE \
     -p TemporaryFileSystem
 
+scratch=$(mktemp -d /var/tmp/libcpg-rustfacts-driver-service.XXXXXX)
+[[ $scratch == /var/tmp/libcpg-rustfacts-driver-service.* && -d $scratch && ! -L $scratch && -O $scratch ]] || exit 125
+cleanup() {
+    [[ $scratch == /var/tmp/libcpg-rustfacts-driver-service.* && -d $scratch && ! -L $scratch && -O $scratch ]] || return 1
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+mkdir -- "$scratch/cargo-target" "$scratch/tmp"
+printf 'PRIVATE_BUILD_SCRATCH=%s\n' "$scratch"
+
 manifest="$driver_dir/Cargo.toml"
 wire_manifest="$worktree/rust-facts/wire/Cargo.toml"
 cli_manifest="$worktree/rust-facts/driver-cli/Cargo.toml"
@@ -28,7 +38,8 @@ clean_env=(/usr/bin/env -i
     PATH=/home/dylon/.cargo/bin:/usr/bin:/bin
     CARGO_HOME=/home/dylon/.cargo
     RUSTUP_HOME=/home/dylon/.rustup
-    CARGO_TARGET_DIR=/tmp/cargo-target
+    CARGO_TARGET_DIR="$scratch/cargo-target"
+    TMPDIR="$scratch/tmp"
     RUSTFLAGS=-Cprefer-dynamic
     PROPTEST_RNG_SEED=9232
     LANG=C

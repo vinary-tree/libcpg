@@ -5,6 +5,23 @@ whose failure could turn an advisory libcpg result into an unsound compiler or
 security claim. Formal artifacts specify the design before production code is
 written; implementation tests then refine each model invariant.
 
+## Pinned Rust first-site Copy/Move facts
+
+The narrow Rust-fact producer extends the earlier zero-eligible structural
+gate with a compiler-backed, projection-free direct-local SITE relation.
+[`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
+three-site scan for partition, supported-only rows, provisional-state
+exclusion, exact ledger/row completion, and failure exclusion. The
+[Rocq development](rocq/RustFactsFirstSite.v) proves the classifier and
+terminal gate for arbitrary observations and models canonical rows as a
+fixed-domain function of membership. It does not prove the compiler's own
+MIR semantics or native-stack behavior. The
+[formal-to-property ledger](../rust-facts/driver/docs/first-site-invariants.md#formal-to-property-ledger)
+links every invariant to generated Rust tests, actual pinned-compiler
+fixtures, and producer code. Its reproducible commands use capped Java
+memory and separate proof output storage; a finite TLC pass must never be
+reported as an unbounded theorem.
+
 ## Expression intermediate representation
 
 T4.1 uses three complementary checks:

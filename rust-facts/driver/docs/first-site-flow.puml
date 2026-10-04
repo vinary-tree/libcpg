@@ -1,0 +1,34 @@
+@startuml
+skinparam backgroundColor #FFFFFF
+skinparam activity {
+  BackgroundColor #DDEBFF
+  BorderColor #315B9A
+  FontColor #17365D
+  DiamondBackgroundColor #FFF0C2
+  DiamondBorderColor #A26A00
+  ArrowColor #315B9A
+}
+skinparam defaultFontName DejaVu Sans
+title First-site compiler evidence and terminal publication
+start
+:Capture immutable one-file source\nand pinned build identity;
+:Run rustc after_expansion callback;
+:Scan bounded Built-MIR bodies\nand classify direct-local Copy/Move uses;
+:Buffer provisional SITE rows\nand one ledger per body;
+if (Full compilation and source/\ncompiler identity succeed?) then (yes)
+  :Canonical-encode SITE rows\nthrough the single wire codec;
+  if (Exact ledger, caps, and\ncanonical checks succeed?) then (yes)
+    :Supervisor validates worker exit,\nsource, cancellation and stage;
+    if (Atomic rename and\ndirectory sync succeed?) then (yes)
+      #CFEED2:Complete producer receipt;
+    else (no)
+      #FFE1D6:Incomplete or DurabilityUnknown\nper visibility point;
+    endif
+  else (no)
+    #FFE1D6:Typed Incomplete;
+  endif
+else (no)
+  #FFE1D6:Typed Incomplete;\nno Complete artifact;
+endif
+stop
+@enduml

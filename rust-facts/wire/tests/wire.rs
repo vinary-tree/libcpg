@@ -2,6 +2,7 @@ use libcpg_rust_fact_wire::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource, decode,
     encode, source_manifest_for_one,
 };
+use proptest::prelude::*;
 
 #[test]
 fn one_source_manifest_helper_matches_independent_golden_and_rejects_wrong_bytes() {
@@ -122,7 +123,9 @@ fn independent_golden() -> (Vec<u8>, Artifact, TrustedSource) {
     const SITE_HEX: &str = "040001002c000000000000000000000001000000000000000100000000000000f000000000000000f60000000000000001010100";
     let site_frame: Vec<u8> = SITE_HEX
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| u8::from_str_radix(core::str::from_utf8(p).unwrap(), 16).unwrap())
         .collect();
     assert_eq!(site_frame.len(), 52);
@@ -724,6 +727,41 @@ fn numeric_site_sort_and_multi_body_ledger() {
     permuted.ledgers.reverse();
     permuted.inputs.reverse();
     assert_eq!(encode(&permuted, &[src], &limits()).unwrap(), bytes);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    // Rocq S7: canonical bytes depend on site membership and exact identity,
+    // not on the callback's visitation order. The production codec sorts the
+    // complete structured SITE key and validates the matching body ledger.
+    #[test]
+    fn s7_site_row_permutation_does_not_change_canonical_bytes(
+        count in 0usize..64,
+        keys in prop::collection::vec(any::<u32>(), 64),
+    ) {
+        let (_, mut artifact, source) = independent_golden();
+        artifact.sites.clear();
+        for n in 0..count {
+            artifact.sites.push(Site {
+                body_id: 0,
+                basic_block: n as u32,
+                statement_index: n as u32,
+                operand_index: 0,
+                local_id: n as u32,
+                source_id: 0,
+                start_byte: n as u64,
+                end_byte: n as u64 + 1,
+                relation: if n % 2 == 0 { 1 } else { 2 },
+            });
+        }
+        artifact.ledgers[0].visited_eligible = count as u64;
+        artifact.ledgers[0].emitted_rows = count as u64;
+        let canonical = encode(&artifact, std::slice::from_ref(&source), &limits()).unwrap();
+        artifact.sites.sort_unstable_by_key(|site| keys[site.basic_block as usize]);
+        let permuted = encode(&artifact, &[source], &limits()).unwrap();
+        prop_assert_eq!(permuted, canonical);
+    }
 }
 
 #[test]

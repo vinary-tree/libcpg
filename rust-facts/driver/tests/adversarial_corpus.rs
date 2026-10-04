@@ -126,39 +126,16 @@ fn deep_generated_lexical_source_is_captured_and_destroyed_on_64k_stack() {
 }
 
 #[test]
-fn site_and_late_compiler_failure_controls_never_form_complete_candidates() {
-    for (source, reason) in [
-        (
-            b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(),
-            IncompleteReason::EligibleSites,
-        ),
-        (
-            b"pub struct Owned(pub String); pub fn move_once(x: Owned) -> Owned { let y = x; y }\n"
-                .as_slice(),
-            IncompleteReason::EligibleSites,
-        ),
-        (
-            b"pub struct Owned(pub String); pub fn invalid(x: Owned) { let y = x; let z = x; drop((y, z)); }\n"
-                .as_slice(),
-            IncompleteReason::CompilerFailed,
-        ),
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("unit.rs");
-        fs::write(&path, source).unwrap();
-        let snapshot = SourceSnapshot::capture(&BuildSpec::one_file(
-            path,
-            PinnedCompiler::CURRENT,
-        ))
-        .unwrap();
-        let StructuralOutcome::Incomplete { reason: got, bodies } =
-            prepare_structural(snapshot).unwrap()
-        else {
-            panic!("unemitted site or failed compiler must not become Complete")
-        };
-        assert_eq!(got, reason);
-        if reason == IncompleteReason::EligibleSites {
-            assert!(bodies.iter().any(|body| body.ledger.visited_eligible > 0));
-        }
-    }
+fn late_compiler_failure_never_forms_complete_candidate() {
+    let source = b"pub struct Owned(pub String); pub fn invalid(x: Owned) { let y = x; let z = x; drop((y, z)); }\n";
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("unit.rs");
+    fs::write(&path, source).unwrap();
+    let snapshot =
+        SourceSnapshot::capture(&BuildSpec::one_file(path, PinnedCompiler::CURRENT)).unwrap();
+    let StructuralOutcome::Incomplete { reason: got, .. } = prepare_structural(snapshot).unwrap()
+    else {
+        panic!("failed compiler must not become Complete")
+    };
+    assert_eq!(got, IncompleteReason::CompilerFailed);
 }

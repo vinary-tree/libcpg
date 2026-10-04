@@ -4,21 +4,24 @@
 extern crate rustc_driver;
 extern crate rustc_interface;
 extern crate rustc_middle;
+extern crate rustc_span;
 
 use libcpg_rust_fact_driver::{
     BuildSpec, IncompleteReason, PinnedCompiler, SourceSnapshot, StructuralObservations,
     StructuralOutcome, prepare_structural, structural_candidate,
 };
-use libcpg_rust_fact_wire::{Input, Limits, TrustedSource, decode, encode};
+use libcpg_rust_fact_wire::{Input, Limits, Site, TrustedSource, decode, encode};
 use proptest::prelude::*;
 use rustc_driver::{Callbacks, Compilation, catch_with_exit_code, run_compiler};
 use rustc_interface::interface::Compiler;
+use rustc_middle::mir::{Operand, Rvalue, StatementKind};
 use rustc_middle::ty::TyCtxt;
+use rustc_span::FileName;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug)]
@@ -26,11 +29,13 @@ struct OracleBody {
     key: [u8; 16],
     diagnostic_name: String,
     def_path: String,
+    sites: Vec<Site>,
 }
 
-#[derive(Default)]
 struct OracleCallbacks {
     bodies: Vec<OracleBody>,
+    source_path: PathBuf,
+    source_len: u64,
 }
 
 impl Callbacks for OracleCallbacks {
@@ -43,10 +48,58 @@ impl Callbacks for OracleCallbacks {
             let mut key = [0_u8; 16];
             key[..8].copy_from_slice(&stable.to_le_bytes());
             key[8..].copy_from_slice(&local.to_le_bytes());
+            let mut sites = Vec::new();
+            let body_id = self.bodies.len() as u32;
+            let mir = tcx.mir_built(owner).borrow();
+            for (block_id, block) in mir.basic_blocks.iter_enumerated() {
+                for (statement_index, statement) in block.statements.iter().enumerate() {
+                    let StatementKind::Assign(assignment) = &statement.kind else {
+                        continue;
+                    };
+                    let (_, Rvalue::Use(operand, _)) = &**assignment else {
+                        continue;
+                    };
+                    let (place, relation) = match operand {
+                        Operand::Copy(place) => (place, 1),
+                        Operand::Move(place) => (place, 2),
+                        _ => continue,
+                    };
+                    if !place.projection.is_empty() {
+                        continue;
+                    }
+                    let span = statement.source_info.span;
+                    if span.is_dummy() || !span.ctxt().is_root() {
+                        continue;
+                    }
+                    let file = tcx.sess.source_map().lookup_source_file(span.lo());
+                    if !matches!(&file.name, FileName::Real(name)
+                        if name.local_path() == Some(self.source_path.as_path()))
+                    {
+                        continue;
+                    }
+                    let start = u64::from(span.lo().0 - file.start_pos.0);
+                    let end = u64::from(span.hi().0 - file.start_pos.0);
+                    if start > end || end > self.source_len {
+                        continue;
+                    }
+                    sites.push(Site {
+                        body_id,
+                        basic_block: block_id.as_u32(),
+                        statement_index: statement_index as u32,
+                        operand_index: 0,
+                        local_id: place.local.as_u32(),
+                        source_id: 0,
+                        start_byte: start,
+                        end_byte: end,
+                        relation,
+                    });
+                }
+            }
             self.bodies.push(OracleBody {
                 key,
                 diagnostic_name: format!("body-{stable:016x}{local:016x}"),
                 def_path: tcx.def_path_str(owner.to_def_id()),
+                sites,
             });
         }
         Compilation::Continue
@@ -78,7 +131,11 @@ fn oracle_compiler_bodies(source_path: &Path) -> (Vec<OracleBody>, ExitCode) {
         format!("metadata={}", scratch.path().join("oracle.rmeta").display()),
         source.to_str().unwrap().to_owned(),
     ];
-    let mut callback = OracleCallbacks::default();
+    let mut callback = OracleCallbacks {
+        bodies: Vec::new(),
+        source_path: source.clone(),
+        source_len: fs::metadata(&source).expect("oracle source length").len(),
+    };
     let exit = catch_with_exit_code(|| run_compiler(&argv, &mut callback));
     (callback.bodies, exit)
 }
@@ -616,22 +673,109 @@ fn reordering_actual_compiler_body_and_input_rows_preserves_canonical_bytes() {
 }
 
 #[test]
-fn copy_and_move_sites_remain_incomplete_until_site_producer_exists() {
-    for source in [
-        b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(),
-        b"pub struct NotCopy(pub String); pub fn move_once(x: NotCopy) -> NotCopy { let y = x; y }\n",
+fn copy_and_move_sites_form_exact_canonical_first_site_rows() {
+    for (source, expected_relation) in [
+        (b"pub fn copy(x: u32) -> u32 { let y = x; y }\n".as_slice(), 1),
+        (b"pub struct NotCopy(pub String); pub fn move_once(x: NotCopy) -> NotCopy { let y = x; y }\n".as_slice(), 2),
     ] {
-        let StructuralOutcome::Incomplete { reason, bodies } = compile(source) else {
-            panic!("nonempty eligible inventory cannot form an empty-SITE candidate")
+        let fixture = tempfile::tempdir().expect("private first-site oracle fixture");
+        let source_path = fixture.path().join("unit.rs");
+        fs::write(&source_path, source).expect("write first-site fixture");
+        let (oracle_bodies, oracle_exit) = oracle_compiler_bodies(&source_path);
+        assert_eq!(oracle_exit, ExitCode::SUCCESS);
+        let snapshot = SourceSnapshot::capture(&BuildSpec::one_file(
+            source_path,
+            PinnedCompiler::CURRENT,
+        )).expect("capture first-site fixture");
+        let StructuralOutcome::Candidate(candidate) =
+            prepare_structural(snapshot).expect("typed first-site outcome") else {
+            panic!("supported Copy/Move source must form a first-site candidate")
         };
-        assert_eq!(reason, IncompleteReason::EligibleSites);
+        let bodies = candidate.bodies();
         assert!(bodies.iter().any(|body| body.ledger.visited_eligible > 0));
         assert!(bodies.iter().flat_map(|body| &body.uses).any(|site| site.eligible));
+        let trusted = TrustedSource {
+            path_label: candidate.prepared().source().canonical_path().to_str().unwrap().to_owned(),
+            bytes: source.to_vec(),
+        };
+        let artifact = decode(candidate.bytes(), std::slice::from_ref(&trusted), &Limits::local_test()).unwrap();
+        assert!(artifact.sites.iter().any(|site| site.relation == expected_relation));
+        assert_eq!(oracle_bodies.len(), artifact.bodies.len());
+        let mut oracle_sites = Vec::new();
+        for body in oracle_bodies {
+            let body_id = artifact.bodies.iter().position(|row|
+                row.opaque_def_path_hash == body.key).expect("oracle body key") as u32;
+            for mut site in body.sites {
+                site.body_id = body_id;
+                oracle_sites.push(site);
+            }
+        }
+        oracle_sites.sort_unstable_by_key(|site| (
+            site.body_id, site.basic_block, site.statement_index,
+            site.operand_index, site.local_id, site.source_id,
+            site.start_byte, site.end_byte, site.relation,
+        ));
+        assert_eq!(artifact.sites, oracle_sites, "independent pinned-MIR site oracle");
+        assert_eq!(artifact.sites.len() as u64,
+            bodies.iter().map(|body| body.ledger.visited_eligible).sum::<u64>());
+        assert_eq!(encode(&artifact, &[trusted], &Limits::local_test()).unwrap(), candidate.bytes());
         for site in bodies.iter().flat_map(|body| &body.uses).filter(|site| site.eligible) {
             let (start, end) = site.source_range.expect("eligible source range");
-            assert!(start < end && end <= source.len() as u64);
+            assert!(start <= end && end <= source.len() as u64);
+            assert!(site.relation.is_some());
+            assert!(site.local_id.is_some());
         }
     }
+}
+
+#[test]
+fn projected_place_is_counted_as_excluded_and_never_emitted() {
+    let source = b"pub struct Pair(pub String); pub fn projected(p: Pair) -> String { p.0 }\n";
+    let StructuralOutcome::Candidate(candidate) = compile(source) else {
+        panic!(
+            "supported compilation with excluded projection must remain complete for the direct-site domain"
+        )
+    };
+    let trusted = TrustedSource {
+        path_label: candidate
+            .prepared()
+            .source()
+            .canonical_path()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        bytes: source.to_vec(),
+    };
+    let artifact = decode(candidate.bytes(), &[trusted], &Limits::local_test()).unwrap();
+    let mut excluded = 0u64;
+    for body in candidate.bodies() {
+        let canonical_body = artifact
+            .bodies
+            .iter()
+            .position(|row| row.opaque_def_path_hash == body.body.opaque_def_path_hash)
+            .expect("canonical body ID") as u32;
+        for use_site in body.uses.iter().filter(|site| !site.eligible) {
+            excluded += 1;
+            assert!(
+                artifact
+                    .sites
+                    .iter()
+                    .all(|site| !(site.body_id == canonical_body
+                        && site.basic_block == use_site.basic_block
+                        && site.statement_index == use_site.statement_index)),
+                "excluded projection cannot be promoted to a SITE row"
+            );
+        }
+    }
+    assert!(excluded > 0, "fixture must exercise a projected use");
+    assert_eq!(
+        excluded,
+        artifact
+            .ledgers
+            .iter()
+            .map(|row| row.excluded_scanned_use_sites)
+            .sum::<u64>()
+    );
 }
 
 #[test]
