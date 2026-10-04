@@ -81,7 +81,7 @@ that a reviewer can reconstruct coverage independently.
 | Unsafe output permissions despite changing host reserve | The pure path gate returns `InvalidOutput` before probing disk; the profiled CLI test must independently observe `InvalidOutput` and may not count `UnsupportedProfile` as proof of path validation | `publication::unsafe_output_directory_rejects_before_disk_probe`; `publication_lifecycle::unsafe_output_directory_and_unadmitted_timeout_fail_closed` |
 | Exact receipt replay, collision, failed post-rename sync | Existing equal bytes require a fresh successful directory sync; different bytes collide; failed sync is `DurabilityUnknown`, never falsely `Complete` | `publication::atomic_publication_is_idempotent_and_rejects_content_collisions`; `publication::post_rename_sync_error_is_unknown_not_incomplete`; `publication::all_four_formal_replay_gate_combinations_match_conjunction` |
 | Deep generated lexical nesting, large flat body inventory, and bounded hash scratch | Owned capture, teardown, pinned-file digest, and directory-manifest digest terminate on a 64 KiB worker stack; no inference about rustc's internal stack | `adversarial_corpus::deep_generated_lexical_source_is_captured_and_destroyed_on_64k_stack`; `structural::maximal_flat_body_inventory_tears_down_on_64k_stack`; `structural::directory_manifest_hashes_large_files_on_64k_stack`; `tests::pinned_file_hash_uses_bounded_heap_scratch_on_64k_stack`; `publication::bounded_reader_runs_on_a_64k_stack`; `authority::deep_path_and_owned_teardown_are_stack_safe` |
-| Exact run provenance, reserve and process containment, core-artifact observation, protected-worktree integrity | Every capped service has complete logs and hashed argv; host reserve/limit readings pass; cgroup is absent or has `populated=0` and no PID read from `cgroup.procs`; crash executable and host core policy are pinned, and the bounded inventory of all stored cores is unchanged; tracked/untracked file inventory and formal scratch cleanup are checked | [`qualify.sh`](../scripts/qualify.sh), using the verified T3a1 `capture_profile.sh` and `profile_gate.sh` |
+| Exact run provenance, reserve and process containment, core-artifact observation, protected-worktree integrity | Every capped service has complete logs and hashed argv; host reserve/limit readings pass; cgroup is absent or has `populated=0` and no PID read from `cgroup.procs`; crash executable and host core policy are pinned, and the bounded inventory of all stored cores admits no new or modified entry (old-core removal is permitted); tracked/untracked file inventory and formal scratch cleanup are checked | [`qualify.sh`](../scripts/qualify.sh), using the verified T3a1 `capture_profile.sh` and `profile_gate.sh` |
 
 ## Execution and evidence interpretation
 
@@ -101,8 +101,12 @@ the complete capped log, exit status, cgroup state, source inventory before
 and after, and manifest are placed in a lossless tar archive. The script
 re-extracts every archived file to compare it with the original and verifies
 the final archive SHA-256. A passing `FINAL_OK=1` requires all service, formal,
-format, diff, bug-gate, provenance, source-integrity, stored-core-inventory,
+format, diff, bug-gate, provenance, source-integrity, new/modified-core-inventory,
 and formal-scratch-cleanup checks to pass.
+The core-store check reads only bounded filename, size, and modification-time
+metadata. It rejects any new or changed stored record, permits deletion of an
+old record, and makes no claim that a transient core could never have existed
+between the two observations.
 The exact archive digest and clean commit, not a console tail, identify the
 evidence. A reviewer must independently reconstruct this matrix, rerun the
 suite on the exact commit, and record any unsupported or untested path as

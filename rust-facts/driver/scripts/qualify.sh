@@ -30,7 +30,8 @@ core_pattern=$(< /proc/sys/kernel/core_pattern)
 core_inventory() {
     # Inspect every stored core, not only the shell's executable name: a
     # /bin/sh crash can be named core.sh.* despite resolving to bash. A new
-    # core from any process is conservatively rejected as unattributed.
+    # or modified core from any process is conservatively rejected as
+    # unattributed. Removal of an old core is not evidence of a new crash.
     # Bound both records and bytes before sorting or persisting the inventory.
     find "$core_store" -maxdepth 1 -type f -printf '%f %s %T@\n' \
         | awk '{ count++; bytes += length($0) + 1;
@@ -171,10 +172,12 @@ sources_ok=0
 cmp -s "$log_root/source-before.txt" "$log_root/source-after.txt" && sources_ok=1
 printf 'SOURCES_UNCHANGED=%s\n' "$sources_ok" >> "$log_root/manifest.txt"
 core_inventory "$log_root/core-after.txt"
+LC_ALL=C comm -13 "$log_root/core-before.txt" "$log_root/core-after.txt" \
+    > "$log_root/core-added-or-modified.txt"
 core_ok=0
 [[ $(< /proc/sys/kernel/core_pattern) == "$core_pattern" ]] && \
-    cmp -s "$log_root/core-before.txt" "$log_root/core-after.txt" && core_ok=1
-printf 'STORED_CORES_UNCHANGED=%s\n' "$core_ok" >> "$log_root/manifest.txt"
+    [[ ! -s "$log_root/core-added-or-modified.txt" ]] && core_ok=1
+printf 'NO_NEW_OR_MODIFIED_STORED_CORES=%s\n' "$core_ok" >> "$log_root/manifest.txt"
 
 evidence_ok=1
 for mode in test clippy wire cli cli-clippy; do
