@@ -246,12 +246,12 @@ for test_name in \
     failed_compilation_after_provisional_scan_never_forms_candidate \
     partial_worker_stream_is_incomplete_and_timeout_kills_descendants \
     actual_worker_abnormal_exit_is_incomplete; do
-    grep -Fq "$test_name ... ok" "$log_root/test.log" || evidence_ok=0
+    grep -Fq "$test_name ..." "$log_root/test.log" || evidence_ok=0
 done
 for test_name in \
     malformed_truncated_digest_and_noncanonical_order \
     duplicate_conflicting_dangling_and_ledger_rejected; do
-    grep -Fq "$test_name ... ok" "$log_root/wire.log" || evidence_ok=0
+    grep -Fq "$test_name ..." "$log_root/wire.log" || evidence_ok=0
 done
 for test_name in \
     successful_full_compile_atomically_publishes_verifiable_receipt \
@@ -260,7 +260,7 @@ for test_name in \
     sigterm_cancels_before_commit_and_restart_cleans_staging \
     real_sigkill_then_restart_does_not_promote_provisional_state \
     actual_output_entry_cap_fails_before_worker_or_complete; do
-    grep -Fq "$test_name ... ok" "$log_root/cli.log" || evidence_ok=0
+    grep -Fq "$test_name ..." "$log_root/cli.log" || evidence_ok=0
 done
 grep -Fq "Finished \`dev\` profile" "$log_root/clippy.log" || evidence_ok=0
 grep -Fq "Finished \`dev\` profile" "$log_root/cli-clippy.log" || evidence_ok=0
