@@ -2,6 +2,8 @@
 #![feature(rustc_private)]
 
 extern crate rustc_driver;
+extern crate rustc_interface;
+extern crate rustc_middle;
 
 use libcpg_rust_fact_driver::{
     BuildSpec, IncompleteReason, PinnedCompiler, SourceSnapshot, StructuralObservations,
@@ -9,11 +11,77 @@ use libcpg_rust_fact_driver::{
 };
 use libcpg_rust_fact_wire::{Input, Limits, TrustedSource, decode, encode};
 use proptest::prelude::*;
+use rustc_driver::{Callbacks, Compilation, catch_with_exit_code, run_compiler};
+use rustc_interface::interface::Compiler;
+use rustc_middle::ty::TyCtxt;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::process::ExitCode;
+
+#[derive(Debug)]
+struct OracleBody {
+    key: [u8; 16],
+    diagnostic_name: String,
+    def_path: String,
+}
+
+#[derive(Default)]
+struct OracleCallbacks {
+    bodies: Vec<OracleBody>,
+}
+
+impl Callbacks for OracleCallbacks {
+    fn after_expansion<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        for owner in tcx.hir_body_owners() {
+            assert!(tcx.is_mir_available(owner.to_def_id()));
+            let hash = tcx.def_path_hash(owner.to_def_id());
+            let stable = hash.stable_crate_id().as_u64();
+            let local = hash.local_hash().as_u64();
+            let mut key = [0_u8; 16];
+            key[..8].copy_from_slice(&stable.to_le_bytes());
+            key[8..].copy_from_slice(&local.to_le_bytes());
+            self.bodies.push(OracleBody {
+                key,
+                diagnostic_name: format!("body-{stable:016x}{local:016x}"),
+                def_path: tcx.def_path_str(owner.to_def_id()),
+            });
+        }
+        Compilation::Continue
+    }
+}
+
+/// A separate rustc callback, with independently constructed arguments and
+/// no dependency on the driver's provisional inventory or encoded artifact.
+fn oracle_compiler_bodies(source_path: &Path) -> (Vec<OracleBody>, ExitCode) {
+    let scratch = tempfile::tempdir().expect("private oracle output");
+    let source = fs::canonicalize(source_path).expect("oracle source path");
+    let argv = vec![
+        std::env::current_exe()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        "--crate-name".into(),
+        "libcpg_probe".into(),
+        "--crate-type".into(),
+        "lib".into(),
+        "--edition".into(),
+        "2024".into(),
+        "--sysroot".into(),
+        "/home/dylon/.rustup/toolchains/nightly-2026-09-03-x86_64-unknown-linux-gnu".into(),
+        "--target".into(),
+        "x86_64-unknown-linux-gnu".into(),
+        "--emit".into(),
+        format!("metadata={}", scratch.path().join("oracle.rmeta").display()),
+        source.to_str().unwrap().to_owned(),
+    ];
+    let mut callback = OracleCallbacks::default();
+    let exit = catch_with_exit_code(|| run_compiler(&argv, &mut callback));
+    (callback.bodies, exit)
+}
 
 fn oracle_sha(parts: &[&[u8]]) -> [u8; 32] {
     let mut hash = Sha256::new();
@@ -64,7 +132,7 @@ fn oracle_stdlib_manifest(sysroot: &Path) -> [u8; 32] {
         assert!(length <= 512 * 1024 * 1024 && total_length <= 2 * 1024 * 1024 * 1024);
         let mut content = Sha256::new();
         let mut read_length = 0_u64;
-        let mut buffer = [0_u8; 64 * 1024];
+        let mut buffer = vec![0_u8; 64 * 1024];
         loop {
             let count = file.read(&mut buffer).unwrap();
             if count == 0 {
@@ -125,7 +193,21 @@ fn frames(bytes: &[u8]) -> Vec<(u16, &[u8])> {
 #[test]
 fn zero_eligible_full_compile_has_one_canonical_source_and_complete_body_ledgers() {
     let source = b"pub fn value() -> u32 { 7 }\n";
-    let candidate = match compile(source) {
+    let fixture = tempfile::tempdir().expect("private zero-site oracle fixture");
+    let source_path = fixture.path().join("unit.rs");
+    fs::write(&source_path, source).expect("write known-answer source");
+    let (oracle_bodies, oracle_exit) = oracle_compiler_bodies(&source_path);
+    assert_eq!(oracle_exit, ExitCode::SUCCESS);
+    assert_eq!(oracle_bodies.len(), 1);
+    assert_eq!(
+        oracle_bodies[0].def_path.rsplit("::").next(),
+        Some("value"),
+        "independent rustc oracle must identify the fixture body: {oracle_bodies:?}"
+    );
+    let snapshot =
+        SourceSnapshot::capture(&BuildSpec::one_file(source_path, PinnedCompiler::CURRENT))
+            .expect("capture known-answer source");
+    let candidate = match prepare_structural(snapshot).expect("typed structural result") {
         StructuralOutcome::Candidate(candidate) => candidate,
         StructuralOutcome::Incomplete { reason, bodies } => {
             panic!(
@@ -206,18 +288,22 @@ fn zero_eligible_full_compile_has_one_canonical_source_and_complete_body_ledgers
         .find(|(tag, _)| *tag == 3)
         .expect("BODY frame")
         .1;
+    let oracle_body = &oracle_bodies[0];
     let body = &candidate.bodies()[0].body;
     assert_eq!(&artifact.bodies[0], body);
+    assert_eq!(body.opaque_def_path_hash, oracle_body.key);
+    assert_eq!(body.diagnostic_name, oracle_body.diagnostic_name);
     let mut expected_body_frame = Vec::new();
     expected_body_frame.extend_from_slice(&3_u16.to_le_bytes());
     expected_body_frame.extend_from_slice(&1_u16.to_le_bytes());
     expected_body_frame
-        .extend_from_slice(&(25_u32 + body.diagnostic_name.len() as u32).to_le_bytes());
+        .extend_from_slice(&(25_u32 + oracle_body.diagnostic_name.len() as u32).to_le_bytes());
     expected_body_frame.extend_from_slice(&0_u32.to_le_bytes());
-    expected_body_frame.extend_from_slice(&body.opaque_def_path_hash);
+    expected_body_frame.extend_from_slice(&oracle_body.key);
     expected_body_frame.push(1);
-    expected_body_frame.extend_from_slice(&(body.diagnostic_name.len() as u32).to_le_bytes());
-    expected_body_frame.extend_from_slice(body.diagnostic_name.as_bytes());
+    expected_body_frame
+        .extend_from_slice(&(oracle_body.diagnostic_name.len() as u32).to_le_bytes());
+    expected_body_frame.extend_from_slice(oracle_body.diagnostic_name.as_bytes());
     assert_eq!(body_frame, expected_body_frame);
     let ledger = actual_frames
         .iter()
@@ -551,6 +637,17 @@ fn copy_and_move_sites_remain_incomplete_until_site_producer_exists() {
 #[test]
 fn failed_compilation_after_provisional_scan_never_forms_candidate() {
     let source = b"pub struct NotCopy(pub String); pub fn invalid(x: NotCopy) { let y = x; let z = x; drop((y, z)); }\n";
+    let fixture = tempfile::tempdir().expect("private failed-compiler oracle fixture");
+    let source_path = fixture.path().join("unit.rs");
+    fs::write(&source_path, source).unwrap();
+    let (provisional_bodies, terminal_exit) = oracle_compiler_bodies(&source_path);
+    assert_ne!(terminal_exit, ExitCode::SUCCESS);
+    assert!(
+        provisional_bodies
+            .iter()
+            .any(|body| body.def_path.rsplit("::").next() == Some("invalid")),
+        "rustc must expose the body to an after-expansion callback before E0382: {provisional_bodies:?}"
+    );
     assert!(matches!(
         compile(source),
         StructuralOutcome::Incomplete {

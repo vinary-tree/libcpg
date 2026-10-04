@@ -22,6 +22,23 @@ compiler=/home/dylon/.rustup/toolchains/nightly-2026-09-03-x86_64-unknown-linux-
 
 log_root=$(mktemp -d /tmp/libcpg-rustfacts-driver-qualification.XXXXXX)
 export LIBCPG_PROFILE_LOG_ROOT=$log_root
+core_store=/var/lib/systemd/coredump
+[[ -d $core_store && ! -L $core_store ]] || exit 125
+[[ $(readlink -f /bin/sh) == /usr/bin/bash ]] || exit 125
+core_pattern=$(< /proc/sys/kernel/core_pattern)
+[[ $core_pattern == '|/usr/lib/systemd/systemd-coredump '* ]] || exit 125
+core_inventory() {
+    # Inspect every stored core, not only the shell's executable name: a
+    # /bin/sh crash can be named core.sh.* despite resolving to bash. A new
+    # core from any process is conservatively rejected as unattributed.
+    # Bound both records and bytes before sorting or persisting the inventory.
+    find "$core_store" -maxdepth 1 -type f -printf '%f %s %T@\n' \
+        | awk '{ count++; bytes += length($0) + 1;
+                 if (count > 4096 || bytes > 1048576) exit 125;
+                 print }' \
+        | LC_ALL=C sort > "$1"
+}
+core_inventory "$log_root/core-before.txt"
 snapshot() {
     local destination=$1 path
     for path in /home/dylon/Workspace/f1r3fly.io/libcpg \
@@ -49,6 +66,7 @@ snapshot "$log_root/source-before.txt"
     printf 'HOST=%s\nKERNEL=%s\n' "$(hostname)" "$(uname -r)"
     printf 'SYSTEMD_VERSION=%s\n' "$(systemctl --version | head -n 1)"
     printf 'HOST_NET_NS=%s\n' "$(readlink /proc/self/ns/net)"
+    printf 'CRASH_EXECUTABLE=%s\nCORE_PATTERN=%s\n' "$(readlink -f /bin/sh)" "$core_pattern"
     printf 'RUSTC_BINARY_SHA256=%s\n' "$(sha256sum "$compiler" | cut -d' ' -f1)"
     printf 'RUSTC_VV_BEGIN\n%s\nRUSTC_VV_END\n' "$("$compiler" -vV)"
     printf 'PROPTEST_RNG_SEED=9232\n'
@@ -72,7 +90,7 @@ done
 
 formal_dir=$(mktemp -d /tmp/libcpg-rustfacts-driver-formal.XXXXXX)
 cleanup_formal() {
-    [[ $formal_dir == /tmp/libcpg-rustfacts-driver-formal.* ]] || return 0
+    [[ $formal_dir == /tmp/libcpg-rustfacts-driver-formal.* ]] || return 1
     local file
     for file in RustFactsSourceAuthority.tla RustFactsSourceAuthority.cfg \
                 RustFactsSourceAuthority.v RustFactsSourceAuthority.vo \
@@ -92,7 +110,10 @@ cleanup_formal() {
                 RustFactsReplay.glob .RustFactsReplay.aux; do
         [[ ! -e "$formal_dir/$file" ]] || rm -f -- "$formal_dir/$file"
     done
-    rmdir -- "$formal_dir" 2>/dev/null || true
+    if [[ -d "$formal_dir/states" ]]; then
+        rmdir -- "$formal_dir/states" || return 1
+    fi
+    rmdir -- "$formal_dir"
 }
 trap cleanup_formal EXIT
 cp -- "$worktree/formal/tla/RustFactsSourceAuthority.tla" "$formal_dir/"
@@ -123,6 +144,9 @@ set +e
     printf 'COQCHK_SUCCESS RustFactsSourceAuthority RustFactsStructural RustFactsPublication RustFactsReplay\n'
 ) > "$log_root/formal.log" 2>&1
 formal_exit=$?
+cleanup_formal > "$log_root/formal-cleanup.log" 2>&1
+formal_cleanup_exit=$?
+(( formal_cleanup_exit == 0 )) && trap - EXIT
 (
     set -e
     /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo fmt \
@@ -140,12 +164,17 @@ pgmcp bug-gate --cwd "$worktree" --base cc5a891a8501a7caedf03f12f5480a2b0f32df64
     > "$log_root/bug-gate.log" 2>&1
 bug_gate_exit=$?
 set -e
-printf 'FORMAL_EXIT=%s\nFORMAT_EXIT=%s\nDIFF_EXIT=%s\nBUG_GATE_EXIT=%s\n' \
-    "$formal_exit" "$format_exit" "$diff_exit" "$bug_gate_exit" >> "$log_root/manifest.txt"
+printf 'FORMAL_EXIT=%s\nFORMAL_CLEANUP_EXIT=%s\nFORMAT_EXIT=%s\nDIFF_EXIT=%s\nBUG_GATE_EXIT=%s\n' \
+    "$formal_exit" "$formal_cleanup_exit" "$format_exit" "$diff_exit" "$bug_gate_exit" >> "$log_root/manifest.txt"
 snapshot "$log_root/source-after.txt"
 sources_ok=0
 cmp -s "$log_root/source-before.txt" "$log_root/source-after.txt" && sources_ok=1
 printf 'SOURCES_UNCHANGED=%s\n' "$sources_ok" >> "$log_root/manifest.txt"
+core_inventory "$log_root/core-after.txt"
+core_ok=0
+[[ $(< /proc/sys/kernel/core_pattern) == "$core_pattern" ]] && \
+    cmp -s "$log_root/core-before.txt" "$log_root/core-after.txt" && core_ok=1
+printf 'STORED_CORES_UNCHANGED=%s\n' "$core_ok" >> "$log_root/manifest.txt"
 
 evidence_ok=1
 for mode in test clippy wire cli cli-clippy; do
@@ -180,12 +209,30 @@ for mode in test clippy wire cli cli-clippy; do
     host_net=$(sed -n 's/^HOST_NET_NS=//p' "$log_root/manifest.txt" | head -n 1)
     [[ -n $service_net && $service_net != "$host_net" ]] || mode_ok=0
     cgroup_path=$(sed -n 's/^CGROUP=//p' "$log" | head -n 1)
-    [[ $cgroup_path == /user.slice/*/libcpg-rustfacts-profile-*.service ]] || mode_ok=0
     children_gone=1
-    if [[ -e "/sys/fs/cgroup$cgroup_path/cgroup.procs" && -s "/sys/fs/cgroup$cgroup_path/cgroup.procs" ]]; then
+    populated=absent
+    live_pid=none
+    if [[ $cgroup_path != /user.slice/*/libcpg-rustfacts-profile-*.service ]]; then
         children_gone=0
         mode_ok=0
+    else
+        cgroup_root="/sys/fs/cgroup$cgroup_path"
+        if [[ -e "$cgroup_root/cgroup.events" ]]; then
+            populated=$(awk '$1 == "populated" { print $2; exit }' "$cgroup_root/cgroup.events")
+            [[ $populated == 0 ]] || { children_gone=0; mode_ok=0; }
+            if [[ -e "$cgroup_root/cgroup.procs" ]] && IFS= read -r live_pid < "$cgroup_root/cgroup.procs"; then
+                children_gone=0
+                mode_ok=0
+            else
+                live_pid=none
+            fi
+        elif [[ -e "$cgroup_root" ]]; then
+            children_gone=0
+            mode_ok=0
+        fi
     fi
+    printf 'CGROUP_PATH=%s\nCGROUP_POPULATED=%s\nCGROUP_FIRST_LIVE_PID=%s\n' \
+        "$cgroup_path" "$populated" "$live_pid" >> "$log_root/$mode-cleanup.log"
     grep -Fxq 'RUN_EXIT=0 CAPTURE_EXIT=0' "$result" || mode_ok=0
     grep -Fxq 'WRAPPER_EXIT=0' "$result" || mode_ok=0
     encoded=$(sed -n 's/^COMMAND_ARGV_NUL_BASE64=//p' "$log")
@@ -232,7 +279,7 @@ for mode in test clippy wire cli cli-clippy; do
     printf '%s_PROFILE_GATE_EXIT=%s\n' "$mode" "$gate_exit" >> "$log_root/manifest.txt"
     (( gate_exit == 0 )) || evidence_ok=0
 done
-grep -Fq '20 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
+grep -Fq '24 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '11 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '3 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
 grep -Fq '7 passed; 0 failed' "$log_root/test.log" || evidence_ok=0
@@ -242,6 +289,10 @@ for test_name in \
     source_aba_keeps_each_owned_snapshot_and_rejects_unadmitted_build_changes \
     deep_generated_lexical_source_is_captured_and_destroyed_on_64k_stack \
     site_and_late_compiler_failure_controls_never_form_complete_candidates \
+    production_callback_observes_eligible_body_before_e0382_terminal_failure \
+    pinned_file_hash_uses_bounded_heap_scratch_on_64k_stack \
+    directory_manifest_hashes_large_files_on_64k_stack \
+    unsafe_output_directory_rejects_before_disk_probe \
     zero_eligible_full_compile_has_one_canonical_source_and_complete_body_ledgers \
     failed_compilation_after_provisional_scan_never_forms_candidate \
     partial_worker_stream_is_incomplete_and_timeout_kills_descendants \
@@ -273,8 +324,9 @@ grep -Fq 'no open bugs anchored' "$log_root/bug-gate.log" || evidence_ok=0
 printf 'EVIDENCE_OK=%s\n' "$evidence_ok" >> "$log_root/manifest.txt"
 
 final_ok=1
-(( service_fail == 0 && formal_exit == 0 && format_exit == 0 && diff_exit == 0 && bug_gate_exit == 0 &&
-   sources_ok == 1 && evidence_ok == 1 )) || final_ok=0
+(( service_fail == 0 && formal_exit == 0 && formal_cleanup_exit == 0 &&
+   format_exit == 0 && diff_exit == 0 && bug_gate_exit == 0 &&
+   sources_ok == 1 && core_ok == 1 && evidence_ok == 1 )) || final_ok=0
 printf 'FINAL_OK=%s\n' "$final_ok" >> "$log_root/manifest.txt"
 (
     cd -- "$log_root"

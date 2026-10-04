@@ -275,6 +275,10 @@ fn directory_manifest(
     let mut manifest = Sha256::new();
     manifest.update(domain);
     let mut total = 0u64;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(64 * 1024)
+        .map_err(|_| DriverError::ResourceLimit)?;
+    buf.resize(64 * 1024, 0);
     for (name, path) in entries {
         let name_len = u32::try_from(name.len()).map_err(|_| DriverError::ResourceLimit)?;
         let mut file = File::open(path).map_err(|_| DriverError::CompilerMismatch)?;
@@ -290,7 +294,6 @@ fn directory_manifest(
         }
         let mut file_hash = Sha256::new();
         let mut actual = 0u64;
-        let mut buf = [0u8; 64 * 1024];
         loop {
             let n = file
                 .read(&mut buf)
@@ -610,6 +613,35 @@ mod tests {
             directory_manifest(directory, domain, 3, 16, 16),
             Err(DriverError::CompilerMismatch)
         ));
+    }
+
+    #[test]
+    fn directory_manifest_hashes_large_files_on_64k_stack() {
+        let temporary = tempfile::tempdir().expect("private manifest fixture");
+        let path = temporary.path().join("library");
+        let content = vec![0xa5_u8; 3 * 64 * 1024 + 7];
+        fs::write(&path, &content).expect("write fixture");
+        let domain = b"small-stack-manifest\0";
+        let mut expected = Sha256::new();
+        expected.update(domain);
+        expected.update(7_u32.to_le_bytes());
+        expected.update(b"library");
+        expected.update((content.len() as u64).to_le_bytes());
+        expected.update(Sha256::digest(&content));
+        let digest: [u8; 32] = expected.finalize().into();
+        let directory = temporary.path().to_path_buf();
+        let cap = content.len() as u64;
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                assert_eq!(
+                    directory_manifest(&directory, domain, 1, cap, cap),
+                    Ok(digest)
+                );
+            })
+            .expect("64 KiB worker")
+            .join()
+            .expect("bounded manifest uses no 64 KiB stack buffer");
     }
 
     #[test]

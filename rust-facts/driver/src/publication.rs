@@ -1264,6 +1264,19 @@ mod tests {
     }
 
     #[test]
+    fn unsafe_output_directory_rejects_before_disk_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            private_output_dir_with_probe(directory.path(), |_| {
+                panic!("unsafe output path must reject before any disk probe")
+            }),
+            Err(PublicationReason::InvalidOutput)
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn actual_worker_abnormal_exit_is_incomplete() {
         let temporary = tempfile::tempdir().unwrap();
         let worker = temporary.path().join("crashing-worker");

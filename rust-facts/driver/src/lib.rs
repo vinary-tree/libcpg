@@ -441,6 +441,12 @@ struct SourceCallbacks {
     inventory_error: Option<DriverError>,
 }
 
+#[cfg(test)]
+// rustc may run the callback on a different thread from the test. Keep the
+// test-only witness synchronized rather than assuming thread-local identity.
+static LAST_PROVISIONAL_SCAN: std::sync::Mutex<(usize, u64, usize, bool)> =
+    std::sync::Mutex::new((0, 0, 0, false));
+
 impl Callbacks for SourceCallbacks {
     fn config(&mut self, config: &mut Config) {
         config.file_loader = Some(Box::new(OwnedLoader {
@@ -453,6 +459,10 @@ impl Callbacks for SourceCallbacks {
 
     fn after_expansion<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
         self.saw_expansion = true;
+        #[cfg(test)]
+        {
+            LAST_PROVISIONAL_SCAN.lock().unwrap().2 += 1;
+        }
         self.target_equal = tcx.sess.opts.target_triple.to_string() == self.snapshot.spec.target
             && tcx.sess.config.len() <= EFFECTIVE_CFG_CAP;
         if self.target_equal {
@@ -496,8 +506,20 @@ impl Callbacks for SourceCallbacks {
                 return Compilation::Stop;
             }
             match structural::scan(tcx, &self.snapshot) {
-                Ok(inventory) => self.inventory = Some(inventory),
+                Ok(inventory) => {
+                    #[cfg(test)]
+                    {
+                        let mut seen = LAST_PROVISIONAL_SCAN.lock().unwrap();
+                        seen.0 = inventory.bodies.len();
+                        seen.1 = inventory.eligible_sites;
+                    }
+                    self.inventory = Some(inventory);
+                }
                 Err(error) => {
+                    #[cfg(test)]
+                    {
+                        LAST_PROVISIONAL_SCAN.lock().unwrap().3 = true;
+                    }
                     self.inventory_error = Some(error);
                     return Compilation::Stop;
                 }
@@ -518,7 +540,10 @@ fn file_has_pinned_digest(path: &Path, expected: &str) -> Result<bool, DriverErr
         return Err(DriverError::CompilerMismatch);
     }
     let mut hash = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(64 * 1024)
+        .map_err(|_| DriverError::ResourceLimit)?;
+    buf.resize(64 * 1024, 0);
     let mut total = 0u64;
     loop {
         let n = binary
@@ -768,6 +793,56 @@ pub fn structural_candidate(observations: StructuralObservations) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_file_hash_uses_bounded_heap_scratch_on_64k_stack() {
+        let temporary = tempfile::tempdir().expect("private digest fixture");
+        let path = temporary.path().join("binary");
+        let bytes = vec![0x5a_u8; 3 * 64 * 1024 + 7];
+        fs::write(&path, &bytes).expect("write fixture");
+        let expected = format!("{:x}", Sha256::digest(&bytes));
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                assert_eq!(file_has_pinned_digest(&path, &expected), Ok(true));
+                assert_eq!(file_has_pinned_digest(&path, "wrong"), Ok(false));
+            })
+            .expect("64 KiB worker")
+            .join()
+            .expect("bounded hash uses no 64 KiB stack buffer");
+    }
+
+    #[test]
+    fn production_callback_observes_eligible_body_before_e0382_terminal_failure() {
+        let temporary = tempfile::tempdir().expect("private failure fixture");
+        let path = temporary.path().join("unit.rs");
+        fs::write(
+            &path,
+            b"pub struct Owned(pub String); pub fn invalid(x: Owned) { let y = x; let z = x; drop((y, z)); }\n",
+        )
+        .expect("write E0382 fixture");
+        let snapshot = SourceSnapshot::capture(&BuildSpec::one_file(path, PinnedCompiler::CURRENT))
+            .expect("capture admitted source");
+        *LAST_PROVISIONAL_SCAN.lock().unwrap() = (0, 0, 0, false);
+        let outcome = prepare_structural(snapshot).expect("typed terminal result");
+        assert!(matches!(
+            outcome,
+            StructuralOutcome::Incomplete {
+                reason: IncompleteReason::CompilerFailed,
+                ..
+            }
+        ));
+        {
+            let (bodies, eligible, callbacks, scan_failed) = *LAST_PROVISIONAL_SCAN.lock().unwrap();
+            assert!(callbacks > 0, "actual after-expansion callback must run");
+            assert!(!scan_failed, "provisional scan must return an inventory");
+            assert!(bodies > 0, "actual callback must visit a provisional body");
+            assert!(
+                eligible > 0,
+                "actual callback must see the future Copy/Move site"
+            );
+        }
+    }
 
     #[test]
     fn owned_loader_denies_every_nonroot_read_and_binary_read() {
