@@ -75,6 +75,12 @@ The gate alone is not a credential: callers cannot fabricate a prepared
 compilation or a producer receipt by passing Boolean values to the pure
 `complete_first_site` function.
 
+The compiler's temporary metadata output is created under disk-backed
+`/var/tmp` and removed after the invocation; it does not use the host's
+memory-backed `/tmp` mount. An interrupted process may leave a private
+`libcpg-rustfacts-driver-` directory for explicit cleanup, but such a
+provisional directory cannot become a Complete artifact.
+
 ## Algorithm and failure behavior
 
 The implementation follows this bounded, iterative procedure:

@@ -705,7 +705,7 @@ fn prepare_internal(
     let path = snapshot.path.to_str().ok_or(DriverError::UnsupportedMode)?;
     let output_dir = tempfile::Builder::new()
         .prefix("libcpg-rustfacts-driver-")
-        .tempdir_in("/tmp")
+        .tempdir_in("/var/tmp")
         .map_err(|_| DriverError::UnsupportedMode)?
         .keep();
     let metadata_path = output_dir.join("unit.rmeta");

@@ -409,7 +409,9 @@ fn zero_eligible_full_compile_has_one_canonical_source_and_complete_body_ledgers
         &argv[9..12],
         ["--target", "x86_64-unknown-linux-gnu", "--emit"]
     );
-    assert!(argv[12].starts_with("metadata=/tmp/libcpg-rustfacts-driver-"));
+    assert!(argv[12].starts_with("metadata=/var/tmp/libcpg-rustfacts-driver-"));
+    let metadata_path = Path::new(argv[12].strip_prefix("metadata=").unwrap());
+    assert!(!metadata_path.parent().unwrap().exists());
     assert_eq!(argv[13], source_row.path_label);
     const RUSTC_SHA: &str = "369640757edac99bfa1358946cfc2861be80ec39785416a46c06a990840facfb";
     const DRIVER_SHA: &str = "7e6f797b101d89f250df2743542411e2929d69e756b7a9f0796697ef6fffd6e9";
