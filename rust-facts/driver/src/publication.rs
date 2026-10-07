@@ -2,7 +2,9 @@
 //! The wire crate remains the only serializer of compiler fact rows. This
 //! module adds a fixed producer receipt and an atomic visibility boundary.
 
-use super::{BuildSpec, DriverError, PinnedCompiler, SourceSnapshot, prepare_structural};
+use super::{
+    BuildSpec, DriverError, PinnedCompiler, SourceSnapshot, prepare_control, prepare_structural,
+};
 use crate::{IncompleteReason, StructuralOutcome};
 use libcpg_rust_fact_wire::{Limits, TrustedSource, decode, encode};
 use sha2::{Digest, Sha256};
@@ -26,6 +28,29 @@ const RECEIPT_MAGIC: &[u8; 8] = b"LCPGRP1\0";
 const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 const STAGE_PREFIX: &str = ".libcpg-rf-stage-";
 const FINAL_SUFFIX: &str = ".complete";
+const CONTROL_FINAL_SUFFIX: &str = ".control.complete";
+
+#[derive(Clone, Copy)]
+enum WireProfile {
+    FirstSite,
+    Control,
+}
+
+impl WireProfile {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::FirstSite => FINAL_SUFFIX,
+            Self::Control => CONTROL_FINAL_SUFFIX,
+        }
+    }
+
+    fn worker_arg(self) -> &'static str {
+        match self {
+            Self::FirstSite => "--worker",
+            Self::Control => "--worker-control",
+        }
+    }
+}
 const MAX_OUTPUT_ENTRIES: usize = 128;
 const MIN_FREE_DISK: u64 = 16 * 1024 * 1024;
 const CLEANUP_GRACE: Duration = Duration::from_millis(500);
@@ -112,6 +137,7 @@ pub enum PublicationReason {
     CleanupUncertain,
     CompilerFailed,
     SiteCoverageMismatch,
+    ControlCoverageMismatch,
     UnsupportedIdentity,
     OutputLimit,
     MalformedOutput,
@@ -560,15 +586,32 @@ fn peek_exited(child: &Child) -> Result<bool, PublicationReason> {
     Ok(unsafe { info.assume_init().si_pid() != 0 })
 }
 
+#[cfg(test)]
 fn supervise_worker(
     executable: &Path,
     source_path: &Path,
     cancelled: &CancellationToken,
     timeout: Duration,
 ) -> Result<Vec<u8>, PublicationReason> {
+    supervise_worker_for_profile(
+        executable,
+        source_path,
+        cancelled,
+        timeout,
+        WireProfile::FirstSite,
+    )
+}
+
+fn supervise_worker_for_profile(
+    executable: &Path,
+    source_path: &Path,
+    cancelled: &CancellationToken,
+    timeout: Duration,
+    profile: WireProfile,
+) -> Result<Vec<u8>, PublicationReason> {
     prepare_worker_scope()?;
     let mut child = Command::new(executable)
-        .arg("--worker")
+        .arg(profile.worker_arg())
         .arg(source_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -684,6 +727,7 @@ fn parse_worker(bytes: &[u8]) -> Result<&[u8], PublicationReason> {
             1 => PublicationReason::CompilerFailed,
             2 => PublicationReason::SiteCoverageMismatch,
             3 => PublicationReason::UnsupportedIdentity,
+            4 => PublicationReason::ControlCoverageMismatch,
             _ => PublicationReason::MalformedOutput,
         }),
         _ => Err(PublicationReason::MalformedOutput),
@@ -734,6 +778,34 @@ fn check_canonical_first_site_wire(
     Ok(())
 }
 
+fn check_canonical_control_wire(
+    wire: &[u8],
+    trusted: &TrustedSource,
+) -> Result<(), PublicationReason> {
+    let limits = super::control::limits();
+    let artifact =
+        libcpg_rust_fact_wire::control::decode(wire, std::slice::from_ref(trusted), &limits)
+            .map_err(|_| PublicationReason::SourceMismatch)?;
+    let canonical =
+        libcpg_rust_fact_wire::control::encode(&artifact, std::slice::from_ref(trusted), &limits)
+            .map_err(|_| PublicationReason::WireInvalid)?;
+    if canonical != wire || artifact.base.sources.len() != 1 {
+        return Err(PublicationReason::WireInvalid);
+    }
+    Ok(())
+}
+
+fn check_wire(
+    profile: WireProfile,
+    wire: &[u8],
+    trusted: &TrustedSource,
+) -> Result<(), PublicationReason> {
+    match profile {
+        WireProfile::FirstSite => check_canonical_first_site_wire(wire, trusted),
+        WireProfile::Control => check_canonical_control_wire(wire, trusted),
+    }
+}
+
 /// Validate a published receipt and its canonical fact artifact against
 /// independently supplied owned source bytes and the expected worker binary.
 /// This is an integrity check, not a substitute for a trusted producer path.
@@ -741,6 +813,30 @@ pub fn verify_published(
     path: &Path,
     trusted: &TrustedSource,
     expected_worker_sha256: [u8; 32],
+) -> Result<PublishedArtifact, PublicationReason> {
+    verify_for_profile(
+        path,
+        trusted,
+        expected_worker_sha256,
+        WireProfile::FirstSite,
+    )
+}
+
+/// Verify a v2 control receipt with independent source and worker identity.
+/// This check does not itself grant producer or deployment authority.
+pub fn verify_control_published(
+    path: &Path,
+    trusted: &TrustedSource,
+    expected_worker_sha256: [u8; 32],
+) -> Result<PublishedArtifact, PublicationReason> {
+    verify_for_profile(path, trusted, expected_worker_sha256, WireProfile::Control)
+}
+
+fn verify_for_profile(
+    path: &Path,
+    trusted: &TrustedSource,
+    expected_worker_sha256: [u8; 32],
+    profile: WireProfile,
 ) -> Result<PublishedArtifact, PublicationReason> {
     let limits = Limits::local_test();
     if trusted.bytes.len() > limits.total_source_bytes
@@ -780,11 +876,11 @@ pub fn verify_published(
         || bytes[80..112] != wire_sha256
         || bytes[112..144] != unit_identity
         || path.file_name().and_then(|name| name.to_str())
-            != Some(format!("{}{}", hex_digest(&unit_identity), FINAL_SUFFIX).as_str())
+            != Some(format!("{}{}", hex_digest(&unit_identity), profile.suffix()).as_str())
     {
         return Err(PublicationReason::WireInvalid);
     }
-    check_canonical_first_site_wire(wire, trusted).map_err(|_| PublicationReason::WireInvalid)?;
+    check_wire(profile, wire, trusted).map_err(|_| PublicationReason::WireInvalid)?;
     Ok(PublishedArtifact {
         path: path.to_path_buf(),
         unit_identity,
@@ -825,25 +921,56 @@ fn atomic_noreplace(stage: &Path, final_path: &Path) -> io::Result<()> {
     }
 }
 
+fn publish_record_for_profile(
+    directory: &Path,
+    record: &[u8],
+    cancelled: &CancellationToken,
+    profile: WireProfile,
+) -> Result<PublicationOutcome, PublicationReason> {
+    publish_record_with_sync_for_profile(directory, record, cancelled, profile, |path| {
+        File::open(path).and_then(|directory_file| directory_file.sync_all())
+    })
+}
+
+#[cfg(test)]
 fn publish_record(
     directory: &Path,
     record: &[u8],
     cancelled: &CancellationToken,
 ) -> Result<PublicationOutcome, PublicationReason> {
-    publish_record_with_sync(directory, record, cancelled, |path| {
-        File::open(path).and_then(|directory_file| directory_file.sync_all())
-    })
+    publish_record_for_profile(directory, record, cancelled, WireProfile::FirstSite)
 }
 
+#[cfg(test)]
 fn publish_record_with_sync(
     directory: &Path,
     record: &[u8],
     cancelled: &CancellationToken,
     sync_directory: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<PublicationOutcome, PublicationReason> {
+    publish_record_with_sync_for_profile(
+        directory,
+        record,
+        cancelled,
+        WireProfile::FirstSite,
+        sync_directory,
+    )
+}
+
+fn publish_record_with_sync_for_profile(
+    directory: &Path,
+    record: &[u8],
+    cancelled: &CancellationToken,
+    profile: WireProfile,
+    sync_directory: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<PublicationOutcome, PublicationReason> {
     let unit_identity: [u8; 32] = record[112..144].try_into().unwrap();
     let wire_sha256: [u8; 32] = record[80..112].try_into().unwrap();
-    let final_path = directory.join(format!("{}{}", hex_digest(&unit_identity), FINAL_SUFFIX));
+    let final_path = directory.join(format!(
+        "{}{}",
+        hex_digest(&unit_identity),
+        profile.suffix()
+    ));
     let published = PublishedArtifact {
         path: final_path.clone(),
         unit_identity,
@@ -923,6 +1050,39 @@ pub fn supervise_publication(
     cancelled: &CancellationToken,
     timeout: Duration,
 ) -> PublicationOutcome {
+    supervise_for_profile(
+        source_path,
+        output_dir,
+        cancelled,
+        timeout,
+        WireProfile::FirstSite,
+    )
+}
+
+/// Publish a v2 control artifact through the same fixed service and full
+/// compiler terminal gate as the original first-site producer.
+pub fn supervise_control_publication(
+    source_path: &Path,
+    output_dir: &Path,
+    cancelled: &CancellationToken,
+    timeout: Duration,
+) -> PublicationOutcome {
+    supervise_for_profile(
+        source_path,
+        output_dir,
+        cancelled,
+        timeout,
+        WireProfile::Control,
+    )
+}
+
+fn supervise_for_profile(
+    source_path: &Path,
+    output_dir: &Path,
+    cancelled: &CancellationToken,
+    timeout: Duration,
+    profile: WireProfile,
+) -> PublicationOutcome {
     let run = || -> Result<PublicationOutcome, PublicationReason> {
         if !service_profile_present() || timeout.is_zero() || timeout > MAX_TIMEOUT {
             return Err(PublicationReason::UnsupportedProfile);
@@ -939,7 +1099,13 @@ pub fn supervise_publication(
         // pre-exec image; the worker cannot silently differ from the digest.
         let executable = Path::new("/proc/self/exe");
         let executable_digest = hash_file(executable, 512 * 1024 * 1024)?;
-        let output = supervise_worker(executable, snapshot.canonical_path(), cancelled, timeout)?;
+        let output = supervise_worker_for_profile(
+            executable,
+            snapshot.canonical_path(),
+            cancelled,
+            timeout,
+            profile,
+        )?;
         let wire = parse_worker(&output)?;
         let trusted = TrustedSource {
             path_label: snapshot
@@ -949,9 +1115,9 @@ pub fn supervise_publication(
                 .to_owned(),
             bytes: snapshot.bytes().to_vec(),
         };
-        check_canonical_first_site_wire(wire, &trusted)?;
+        check_wire(profile, wire, &trusted)?;
         let record = record(wire, snapshot.bytes(), executable_digest)?;
-        publish_record(&directory, &record, cancelled)
+        publish_record_for_profile(&directory, &record, cancelled, profile)
     };
     match run() {
         Ok(outcome) => outcome,
@@ -973,6 +1139,15 @@ fn worker_frame(status: u8, payload: &[u8]) -> Result<Vec<u8>, PublicationReason
 /// Binary-only fixed worker protocol. This emits provisional bytes, never a
 /// Complete publication; the supervising path is the sole authority gate.
 pub fn worker_main(source_path: &Path) -> i32 {
+    worker_for_profile(source_path, WireProfile::FirstSite)
+}
+
+/// Provisional v2 worker entrypoint; the supervisor alone can publish it.
+pub fn worker_main_control(source_path: &Path) -> i32 {
+    worker_for_profile(source_path, WireProfile::Control)
+}
+
+fn worker_for_profile(source_path: &Path, profile: WireProfile) -> i32 {
     if !service_profile_present() {
         return 2;
     }
@@ -980,7 +1155,10 @@ pub fn worker_main(source_path: &Path) -> i32 {
         source_path.to_path_buf(),
         PinnedCompiler::CURRENT,
     ))
-    .and_then(prepare_structural);
+    .and_then(|snapshot| match profile {
+        WireProfile::FirstSite => prepare_structural(snapshot),
+        WireProfile::Control => prepare_control(snapshot),
+    });
     let frame = match result {
         Ok(StructuralOutcome::Candidate(candidate)) => worker_frame(1, candidate.bytes()),
         Ok(StructuralOutcome::Incomplete { reason, .. }) => {
@@ -988,6 +1166,7 @@ pub fn worker_main(source_path: &Path) -> i32 {
                 IncompleteReason::CompilerFailed => 1,
                 IncompleteReason::SiteCoverageMismatch => 2,
                 IncompleteReason::UnsupportedIdentity => 3,
+                IncompleteReason::ControlCoverageMismatch => 4,
             };
             worker_frame(2, &[code])
         }

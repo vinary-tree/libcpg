@@ -3,17 +3,20 @@
 //! supervised terminal publication for the direct-local Built-MIR Copy/Move
 //! first-site profile.
 
+extern crate rustc_ast;
 extern crate rustc_driver;
 extern crate rustc_interface;
 extern crate rustc_lexer;
 extern crate rustc_middle;
 extern crate rustc_span;
 
+mod control;
 mod publication;
 mod structural;
 pub use publication::{
     CancellationToken, PublicationObservation, PublicationOutcome, PublicationReason,
-    PublishedArtifact, may_publish, supervise_publication, verify_published, worker_main,
+    PublishedArtifact, may_publish, supervise_control_publication, supervise_publication,
+    verify_control_published, verify_published, worker_main, worker_main_control,
 };
 pub use structural::{
     BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,
@@ -469,6 +472,7 @@ struct SourceCallbacks {
     target_equal: bool,
     effective_cfg: Vec<(String, Option<String>)>,
     scan_structural: bool,
+    scan_control: bool,
     inventory: Option<structural::Inventory>,
     inventory_error: Option<DriverError>,
 }
@@ -537,7 +541,7 @@ impl Callbacks for SourceCallbacks {
                 self.inventory_error = Some(DriverError::SourceMapMismatch);
                 return Compilation::Stop;
             }
-            match structural::scan(tcx, &self.snapshot) {
+            match structural::scan(tcx, &self.snapshot, self.scan_control) {
                 Ok(inventory) => {
                     #[cfg(test)]
                     {
@@ -666,12 +670,25 @@ fn check_compiler_identity() -> Result<(), DriverError> {
 /// Run full compilation from the owned source. The returned record is
 /// prepared source context, not a fact table and not a publication receipt.
 pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverError> {
-    prepare_internal(snapshot, false).map(|(prepared, _)| prepared)
+    prepare_internal(snapshot, false, false).map(|(prepared, _)| prepared)
 }
 
 /// Run the same admitted full compiler path with a bounded provisional Built
 /// MIR inventory. No candidate is issued for a failed full compilation.
 pub fn prepare_structural(snapshot: SourceSnapshot) -> Result<StructuralOutcome, DriverError> {
+    prepare_facts(snapshot, false)
+}
+
+/// Produce a provisional complete-v2 control candidate through the same
+/// pinned compiler callback and full-exit gate as the v1 first-site path.
+pub fn prepare_control(snapshot: SourceSnapshot) -> Result<StructuralOutcome, DriverError> {
+    prepare_facts(snapshot, true)
+}
+
+fn prepare_facts(
+    snapshot: SourceSnapshot,
+    scan_control: bool,
+) -> Result<StructuralOutcome, DriverError> {
     let declared_environment = match structural::sanitized_environment() {
         Ok(environment) => environment,
         Err(_) => {
@@ -681,9 +698,13 @@ pub fn prepare_structural(snapshot: SourceSnapshot) -> Result<StructuralOutcome,
             });
         }
     };
-    match prepare_internal(snapshot, true) {
+    match prepare_internal(snapshot, true, scan_control) {
         Ok((prepared, Some(inventory))) => {
-            structural::candidate(prepared, inventory, &declared_environment)
+            if scan_control {
+                structural::candidate_control(prepared, inventory, &declared_environment)
+            } else {
+                structural::candidate(prepared, inventory, &declared_environment)
+            }
         }
         Ok((_, None)) => Err(DriverError::SourceNotRead),
         Err(DriverError::CompilerFailed) => Ok(StructuralOutcome::Incomplete {
@@ -697,6 +718,7 @@ pub fn prepare_structural(snapshot: SourceSnapshot) -> Result<StructuralOutcome,
 fn prepare_internal(
     snapshot: SourceSnapshot,
     scan_structural: bool,
+    scan_control: bool,
 ) -> Result<(PreparedCompilation, Option<structural::Inventory>), DriverError> {
     snapshot.spec.validate()?;
     check_compiler_identity()?;
@@ -740,6 +762,7 @@ fn prepare_internal(
         target_equal: false,
         effective_cfg: Vec::new(),
         scan_structural,
+        scan_control,
         inventory: None,
         inventory_error: None,
     };

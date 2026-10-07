@@ -3,8 +3,8 @@
 
 extern crate rustc_driver;
 
-use libcpg_rust_fact_driver::verify_published;
-use libcpg_rust_fact_wire::{Limits, TrustedSource, decode};
+use libcpg_rust_fact_driver::{verify_control_published, verify_published};
+use libcpg_rust_fact_wire::{Limits, TrustedSource, control, decode};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -35,6 +35,16 @@ fn publish(source: &Path, output_dir: &Path, timeout_ms: Option<u64>) -> Output 
         command.arg("--timeout-ms").arg(milliseconds.to_string());
     }
     command.output().expect("fixed driver executable")
+}
+
+fn publish_control(source: &Path, output_dir: &Path) -> Output {
+    Command::new(BINARY)
+        .env_remove("CARGO_BIN_EXE_libcpg-rust-fact-cli")
+        .arg("--publish-control")
+        .arg(source)
+        .arg(output_dir)
+        .output()
+        .expect("fixed control driver executable")
 }
 
 fn complete_files(directory: &Path) -> Vec<PathBuf> {
@@ -103,6 +113,54 @@ fn successful_full_compile_atomically_publishes_verifiable_receipt() {
     tampered[80] ^= 1;
     fs::write(&files[0], tampered).unwrap();
     assert!(verify_published(&files[0], &trusted, worker_digest()).is_err());
+}
+
+#[test]
+fn control_v2_publishes_only_a_separately_verifiable_canonical_receipt() {
+    let source = b"pub fn branch(x: bool) -> u32 { if x { 1 } else { 2 } }\n";
+    let (_temporary, source_path, output_dir) = fixture(source);
+    let output = publish_control(&source_path, &output_dir);
+    assert!(output.status.success(), "{output:?}");
+    let files = complete_files(&output_dir);
+    assert_eq!(files.len(), 1);
+    assert!(files[0].to_string_lossy().ends_with(".control.complete"));
+    let trusted = TrustedSource {
+        path_label: fs::canonicalize(&source_path)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        bytes: source.to_vec(),
+    };
+    assert_eq!(
+        verify_control_published(&files[0], &trusted, worker_digest())
+            .unwrap()
+            .path(),
+        files[0]
+    );
+    assert!(verify_published(&files[0], &trusted, worker_digest()).is_err());
+    let receipt = fs::read(&files[0]).unwrap();
+    let artifact = control::decode(
+        &receipt[144..],
+        std::slice::from_ref(&trusted),
+        &control::ControlLimits::qualification(),
+    )
+    .unwrap();
+    assert!(artifact.terminators.iter().any(|term| term.kind == 2));
+    assert!(artifact.edges.iter().any(|edge| edge.role == 2));
+    assert!(artifact.edges.iter().any(|edge| edge.role == 3));
+    let mut wrong = trusted;
+    wrong.bytes[0] ^= 1;
+    assert!(verify_control_published(&files[0], &wrong, worker_digest()).is_err());
+}
+
+#[test]
+fn control_v2_compiler_failure_cannot_publish() {
+    let (_temporary, source_path, output_dir) = fixture(b"pub fn bad() -> u32 { absent }\n");
+    let output = publish_control(&source_path, &output_dir);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("CompilerFailed"));
+    assert!(complete_files(&output_dir).is_empty());
 }
 
 #[test]

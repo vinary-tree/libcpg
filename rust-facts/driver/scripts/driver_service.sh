@@ -3,7 +3,7 @@
 set -euo pipefail
 
 (( $# == 1 )) || exit 2
-case $1 in test|clippy|wire|cli|cli-clippy) mode=$1 ;; *) exit 2 ;; esac
+case $1 in test|clippy|wire|cli|cli-control|cli-clippy) mode=$1 ;; *) exit 2 ;; esac
 
 driver_dir=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 worktree=$(git -C "$driver_dir" rev-parse --show-toplevel)
@@ -33,6 +33,13 @@ printf 'PRIVATE_BUILD_SCRATCH=%s\n' "$scratch"
 manifest="$driver_dir/Cargo.toml"
 wire_manifest="$worktree/rust-facts/wire/Cargo.toml"
 cli_manifest="$worktree/rust-facts/driver-cli/Cargo.toml"
+rustflags=-Cprefer-dynamic
+if [[ $mode == cli-control ]]; then
+    # T4a2's enlarged debug .rlib exceeds the unchanged 64 MiB service
+    # LimitFSIZE. Keep that safety limit; only omit nonsemantic debug symbols
+    # for the additive v2 fixed-binary lifecycle qualification.
+    rustflags='-Cprefer-dynamic -Cdebuginfo=0'
+fi
 clean_env=(/usr/bin/env -i
     HOME=/home/dylon
     PATH=/home/dylon/.cargo/bin:/usr/bin:/bin
@@ -40,7 +47,7 @@ clean_env=(/usr/bin/env -i
     RUSTUP_HOME=/home/dylon/.rustup
     CARGO_TARGET_DIR="$scratch/cargo-target"
     TMPDIR="$scratch/tmp"
-    RUSTFLAGS=-Cprefer-dynamic
+    RUSTFLAGS="$rustflags"
     PROPTEST_RNG_SEED=9232
     LANG=C
     LC_ALL=C)
@@ -57,7 +64,7 @@ case $mode in
         argv=("${clean_env[@]}" /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo test
             --offline -j 1 --manifest-path "$wire_manifest" -- --test-threads=1)
         ;;
-    cli)
+    cli|cli-control)
         argv=("${clean_env[@]}" /home/dylon/.cargo/bin/rustup run nightly-2026-09-03 cargo test
             --offline -j 1 --manifest-path "$cli_manifest" -- --test-threads=1)
         ;;

@@ -5,7 +5,8 @@
 extern crate rustc_driver;
 
 use libcpg_rust_fact_driver::{
-    CancellationToken, PublicationOutcome, supervise_publication, worker_main,
+    CancellationToken, PublicationOutcome, supervise_control_publication, supervise_publication,
+    worker_main, worker_main_control,
 };
 use std::ffi::OsStr;
 use std::path::Path;
@@ -21,13 +22,24 @@ fn main() {
     let argv: Vec<_> = std::env::args_os().collect();
     let code = match argv.as_slice() {
         [_, mode, source] if mode == OsStr::new("--worker") => worker_main(Path::new(source)),
+        [_, mode, source] if mode == OsStr::new("--worker-control") => {
+            worker_main_control(Path::new(source))
+        }
         [_, mode, source, output] if mode == OsStr::new("--publish") => publish(
             Path::new(source),
             Path::new(output),
             Duration::from_secs(300),
+            false,
+        ),
+        [_, mode, source, output] if mode == OsStr::new("--publish-control") => publish(
+            Path::new(source),
+            Path::new(output),
+            Duration::from_secs(300),
+            true,
         ),
         [_, mode, source, output, flag, milliseconds]
-            if mode == OsStr::new("--publish") && flag == OsStr::new("--timeout-ms") =>
+            if (mode == OsStr::new("--publish") || mode == OsStr::new("--publish-control"))
+                && flag == OsStr::new("--timeout-ms") =>
         {
             match milliseconds
                 .to_str()
@@ -37,13 +49,14 @@ fn main() {
                     Path::new(source),
                     Path::new(output),
                     Duration::from_millis(value),
+                    mode == OsStr::new("--publish-control"),
                 ),
                 _ => 2,
             }
         }
         _ => {
             eprintln!(
-                "usage: libcpg-rust-fact-driver --publish SOURCE.rs PRIVATE_OUTPUT_DIR [--timeout-ms 1..300000]"
+                "usage: libcpg-rust-fact-driver (--publish|--publish-control) SOURCE.rs PRIVATE_OUTPUT_DIR [--timeout-ms 1..300000]"
             );
             2
         }
@@ -51,7 +64,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn publish(source: &Path, output: &Path, timeout: Duration) -> i32 {
+fn publish(source: &Path, output: &Path, timeout: Duration, control: bool) -> i32 {
     // SAFETY: request_cancel is an extern C handler that only stores
     // one lock-free atomic flag; no allocation or I/O occurs in it.
     unsafe {
@@ -64,7 +77,12 @@ fn publish(source: &Path, output: &Path, timeout: Duration) -> i32 {
             request_cancel as *const () as libc::sighandler_t,
         );
     }
-    match supervise_publication(source, output, &CANCELLED, timeout) {
+    let outcome = if control {
+        supervise_control_publication(source, output, &CANCELLED, timeout)
+    } else {
+        supervise_publication(source, output, &CANCELLED, timeout)
+    };
+    match outcome {
         PublicationOutcome::Complete(artifact) => {
             println!("COMPLETE path={}", artifact.path().display());
             0

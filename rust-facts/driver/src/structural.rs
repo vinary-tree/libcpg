@@ -3,6 +3,7 @@
 //! A candidate remains an in-memory value; terminal publication and producer
 //! attestation remain a separate boundary.
 
+use super::control::{ControlClosure, ControlRows};
 use super::{
     DriverError, FirstSiteObservations, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256,
     PINNED_RUSTC_SHA256, PINNED_SYSROOT, PINNED_VERSION, PreparedCompilation, SOURCE_CAP,
@@ -63,6 +64,7 @@ pub(crate) struct Inventory {
     pub visited_bodies: usize,
     pub eligible_sites: u64,
     pub observed_uses: usize,
+    pub control: Option<ControlRows>,
 }
 
 /// A canonical, fully compiled direct-local Copy/Move *candidate*, not a published or
@@ -93,6 +95,7 @@ impl StructuralCandidate {
 pub enum IncompleteReason {
     CompilerFailed,
     SiteCoverageMismatch,
+    ControlCoverageMismatch,
     UnsupportedIdentity,
 }
 
@@ -105,7 +108,7 @@ pub enum StructuralOutcome {
     },
 }
 
-fn local_source_range(
+pub(crate) fn local_source_range(
     tcx: TyCtxt<'_>,
     snapshot: &SourceSnapshot,
     span: rustc_span::Span,
@@ -125,7 +128,11 @@ fn local_source_range(
 
 /// All loops are bounded before traversal. Rustc's own MIR construction is
 /// outside this crate-owned stack claim.
-pub(crate) fn scan(tcx: TyCtxt<'_>, snapshot: &SourceSnapshot) -> Result<Inventory, DriverError> {
+pub(crate) fn scan(
+    tcx: TyCtxt<'_>,
+    snapshot: &SourceSnapshot,
+    with_control: bool,
+) -> Result<Inventory, DriverError> {
     let mut owners = Vec::new();
     for owner in tcx.hir_body_owners() {
         checked_next(owners.len(), BODY_CAP)?;
@@ -139,6 +146,7 @@ pub(crate) fn scan(tcx: TyCtxt<'_>, snapshot: &SourceSnapshot) -> Result<Invento
     let mut total_statements = 0usize;
     let mut total_uses = 0usize;
     let mut total_eligible = 0u64;
+    let mut control = with_control.then(ControlRows::default);
     for owner in owners {
         if !tcx.is_mir_available(owner.to_def_id()) {
             return Err(DriverError::UnsupportedMode);
@@ -228,6 +236,9 @@ pub(crate) fn scan(tcx: TyCtxt<'_>, snapshot: &SourceSnapshot) -> Result<Invento
                 });
             }
         }
+        if let Some(rows) = &mut control {
+            rows.scan_body(tcx, snapshot, body_id, &mir)?;
+        }
         bodies.push(row);
     }
     Ok(Inventory {
@@ -235,6 +246,7 @@ pub(crate) fn scan(tcx: TyCtxt<'_>, snapshot: &SourceSnapshot) -> Result<Invento
         bodies,
         eligible_sites: total_eligible,
         observed_uses: total_uses,
+        control,
     })
 }
 
@@ -440,6 +452,22 @@ fn encode_environment(name: &str, value: &[u8]) -> Result<Vec<u8>, DriverError> 
 
 pub(crate) fn candidate(
     prepared: PreparedCompilation,
+    inventory: Inventory,
+    expected_environment: &[(String, Vec<u8>)],
+) -> Result<StructuralOutcome, DriverError> {
+    candidate_for_profile::<false>(prepared, inventory, expected_environment)
+}
+
+pub(crate) fn candidate_control(
+    prepared: PreparedCompilation,
+    inventory: Inventory,
+    expected_environment: &[(String, Vec<u8>)],
+) -> Result<StructuralOutcome, DriverError> {
+    candidate_for_profile::<true>(prepared, inventory, expected_environment)
+}
+
+fn candidate_for_profile<const CONTROL: bool>(
+    prepared: PreparedCompilation,
     mut inventory: Inventory,
     expected_environment: &[(String, Vec<u8>)],
 ) -> Result<StructuralOutcome, DriverError> {
@@ -570,8 +598,41 @@ pub(crate) fn candidate(
             .collect(),
         extensions: Vec::new(),
     };
-    let bytes = encode(&artifact, &[trusted], &Limits::local_test())
-        .map_err(|_| DriverError::StructuralEncoding)?;
+    let ledger_count = artifact.ledgers.len();
+    let control = if CONTROL {
+        let rows = inventory
+            .control
+            .take()
+            .ok_or(DriverError::StructuralEncoding)?;
+        if !(ControlClosure {
+            bodies: inventory.bodies.len(),
+            visited: inventory.visited_bodies,
+            body_rows: artifact.bodies.len(),
+            ledger_rows: rows.ledgers.len(),
+            observed_targets: rows.observed_targets,
+            emitted_targets: rows.emitted_targets,
+        })
+        .is_closed()
+        {
+            return Ok(StructuralOutcome::Incomplete {
+                reason: IncompleteReason::ControlCoverageMismatch,
+                bodies: inventory.bodies,
+            });
+        }
+        Some(rows)
+    } else {
+        None
+    };
+    let bytes = if let Some(rows) = control {
+        libcpg_rust_fact_wire::control::encode(
+            &rows.into_artifact(artifact),
+            &[trusted],
+            &super::control::limits(),
+        )
+    } else {
+        encode(&artifact, &[trusted], &Limits::local_test())
+    }
+    .map_err(|_| DriverError::StructuralEncoding)?;
     let observations = FirstSiteObservations {
         full_compilation_success: true,
         identity_checked: true,
@@ -580,7 +641,7 @@ pub(crate) fn candidate(
         canonical_wire: true,
         body_count: inventory.bodies.len(),
         visited_bodies: inventory.visited_bodies,
-        ledger_count: artifact.ledgers.len(),
+        ledger_count,
         eligible_sites: inventory.eligible_sites,
         emitted_rows,
     };
@@ -810,6 +871,7 @@ mod tests {
             visited_bodies: 1,
             eligible_sites: OBSERVED_USE_CAP as u64,
             observed_uses: OBSERVED_USE_CAP,
+            control: None,
         };
         std::thread::Builder::new()
             .stack_size(64 * 1024)
