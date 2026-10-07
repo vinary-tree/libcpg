@@ -1,0 +1,46 @@
+@startuml
+!theme plain
+skinparam backgroundColor #F7FAFC
+skinparam shadowing false
+skinparam sequence {
+  ArrowColor #36566F
+  LifeLineBorderColor #64748B
+  LifeLineBackgroundColor #F8FAFC
+  ParticipantFontColor #17324D
+}
+title LCPG-RustFacts v2: integrity is not producer authority
+
+actor "Caller" as Caller #DDEAFF
+participant "v2 frame gate" as Gate #DDEAFF
+participant "Existing v1 codec" as V1 #EDE9FE
+participant "v2 control validator" as V2 #E7F4E8
+participant "External receipt /\nfull-compile supervisor" as Authority #FFF2D5
+participant "Downstream consumer" as Consumer #DFF4E4
+
+Caller -> Gate: bytes, trusted source, explicit caps
+Gate -> Gate: bound envelope, offsets, digest, required domains
+alt malformed, oversized, incomplete, or unknown required #FFE2E1
+  Gate --> Caller: typed rejection; no Complete
+else structurally admissible #DDEAFF
+  Gate -> V1: bounded synthetic v1 prefix
+  V1 -> V1: unchanged INPUT/SOURCE/BODY/SITE/SITE_LEDGER rules
+  alt v1 identity or source mismatch #FFE2E1
+    V1 --> Caller: typed rejection; no Complete
+  else v1 prefix valid #EDE9FE
+    V1 --> V2: canonical base rows
+    V2 -> V2: scope, block, statement, edge, span closure
+    V2 -> V2: SITE join, target counts, ledgers, re-encode equality
+    alt v2 relation or canonical-byte failure #FFE2E1
+      V2 --> Caller: typed rejection; no Complete
+    else v2 data internally valid #E7F4E8
+      V2 --> Caller: integrity-checked rows only
+      Caller -> Authority: separate pinned producer receipt and full exit evidence
+      alt authority gate fails #FFF2D5
+        Authority --> Caller: unauthenticated interchange data
+      else authority gate passes #DFF4E4
+        Authority -> Consumer: observed facts within declared scope
+      end
+    end
+  end
+end
+@enduml

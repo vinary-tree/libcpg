@@ -3,7 +3,7 @@ name = "libcpg-rust-fact-wire"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Bounded, canonical LCPG-RustFacts v1 wire codec"
+description = "Bounded, canonical LCPG-RustFacts v1/v2 wire codec"
 
 [workspace]
 

@@ -1,9 +1,11 @@
-//! Canonical, bounded LCPG-RustFacts v1 interchange.
+//! Canonical, bounded LCPG-RustFacts v1 and v2 interchange.
 //!
 //! A successful decode proves internal byte integrity against supplied source bytes.
 //! It does **not** authenticate the producer, compilation, host, or publication receipt.
-//! No rustc-private type crosses this boundary.
+//! No rustc-private type crosses this boundary. The [`control`] module adds a
+//! required v2 Built-MIR control-fact capability without changing v1 bytes.
 
+pub mod control;
 mod model;
 pub use model::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource,

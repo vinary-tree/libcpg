@@ -1,8 +1,850 @@
+use libcpg_rust_fact_wire::control::{
+    self, Block as ControlBlock, ControlArtifact, ControlLedger, ControlLimits, CountPair,
+    Edge as ControlEdge, Scope as ControlScope, SpanFrame, Statement as ControlStatement,
+    Terminator as ControlTerminator,
+};
 use libcpg_rust_fact_wire::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource, decode,
     encode, source_manifest_for_one,
 };
 use proptest::prelude::*;
+
+fn control_fixture() -> (Vec<u8>, ControlArtifact, TrustedSource) {
+    let (v1_golden, base, trusted) = independent_golden();
+    let exact = |owner_kind, primary, secondary, start, end| SpanFrame {
+        body: 0,
+        owner_kind,
+        span_state: 1,
+        depth: 0,
+        primary,
+        secondary,
+        source_id: Some(0),
+        start,
+        end,
+        expansion_kind: 0,
+        label: String::new(),
+    };
+    let pair = |n| CountPair {
+        visited: n,
+        emitted: n,
+    };
+    let a = ControlArtifact {
+        base,
+        scopes: vec![ControlScope {
+            body: 0,
+            scope: 0,
+            parent_scope: None,
+            inlined: false,
+        }],
+        blocks: vec![ControlBlock {
+            body: 0,
+            block: 0,
+            statement_count: 2,
+            is_cleanup: false,
+        }],
+        statements: vec![
+            ControlStatement {
+                body: 0,
+                block: 0,
+                index: 0,
+                kind: 11,
+                source_scope: 0,
+            },
+            ControlStatement {
+                body: 0,
+                block: 0,
+                index: 1,
+                kind: 1,
+                source_scope: 0,
+            },
+        ],
+        terminators: vec![ControlTerminator {
+            body: 0,
+            block: 0,
+            kind: 5,
+            term_flags: 0,
+            source_scope: 0,
+            call_class: 0,
+            unwind_action: 0,
+            assert_expected: 2,
+            switch_type: 0,
+            switch_bits: 0,
+            declared_fn_def_hash: [0; 16],
+            observed_target_count: 0,
+        }],
+        edges: vec![],
+        span_frames: vec![
+            exact(1, 0, 0, 0, 0),
+            exact(3, 0, 0, 0, 0),
+            exact(3, 0, 1, 240, 246),
+            exact(4, 0, 0, 0, 0),
+        ],
+        control_ledgers: vec![ControlLedger {
+            body: 0,
+            scopes: pair(1),
+            blocks: pair(1),
+            statements: pair(2),
+            terminators: pair(1),
+            edges: pair(0),
+            span_frames: pair(4),
+        }],
+    };
+    (v1_golden, a, trusted)
+}
+
+#[test]
+fn v2_control_round_trip_preserves_v1_golden() {
+    let (v1_golden, a, trusted) = control_fixture();
+    let limits = ControlLimits::qualification();
+    let bytes = control::encode(&a, std::slice::from_ref(&trusted), &limits).unwrap();
+    assert_eq!(&bytes[..8], b"LCPGRF2\0");
+    assert_eq!(
+        control::decode(&bytes, std::slice::from_ref(&trusted), &limits).unwrap(),
+        a
+    );
+    assert_eq!(
+        encode(&a.base, &[trusted], &Limits::local_test()).unwrap(),
+        v1_golden
+    );
+}
+
+#[test]
+fn v2_all_terminator_families_and_optional_edges_round_trip() {
+    // Every role targets the one extant block. This tests the wire grammar,
+    // not path feasibility (which is deliberately outside the codec).
+    type Case<'a> = (u16, u16, u8, u8, u8, u8, &'a [u16]);
+    let cases: &[Case<'_>] = &[
+        // kind, flags, unwind, call class, switch type, width, ordered roles
+        (1, 0, 0, 0, 0, 0, &[1]),
+        (2, 0, 0, 0, 3, 8, &[2, 3]),
+        (3, 0, 0, 0, 0, 0, &[]),
+        (4, 0, 3, 0, 0, 0, &[]),
+        (5, 0, 0, 0, 0, 0, &[]),
+        (6, 0, 0, 0, 0, 0, &[]),
+        (7, 16, 5, 0, 0, 0, &[4, 5, 6]),
+        (7, 0, 2, 0, 0, 0, &[4]),
+        (8, 0, 5, 1, 0, 0, &[7, 8]),
+        (8, 0, 2, 2, 0, 0, &[]),
+        (9, 0, 0, 3, 0, 0, &[]),
+        (10, 0, 5, 0, 0, 0, &[9, 10]),
+        (11, 0, 0, 0, 0, 0, &[11, 12]),
+        (12, 0, 0, 0, 0, 0, &[]),
+        (13, 0, 0, 0, 0, 0, &[13, 14]),
+        (14, 0, 5, 0, 0, 0, &[13, 15]),
+        (15, 9, 5, 0, 0, 0, &[18, 16, 17]),
+        (15, 10, 5, 0, 0, 0, &[16, 17]),
+        (15, 1, 2, 0, 0, 0, &[18]),
+        (15, 2, 2, 0, 0, 0, &[]),
+    ];
+    let limits = ControlLimits::qualification();
+    for &(kind, flags, unwind, call_class, switch_type, switch_bits, roles) in cases {
+        let (_, mut a, trusted) = control_fixture();
+        let term = &mut a.terminators[0];
+        term.kind = kind;
+        term.term_flags = flags;
+        term.unwind_action = unwind;
+        term.call_class = call_class;
+        term.switch_type = switch_type;
+        term.switch_bits = switch_bits;
+        term.assert_expected = if kind == 10 { 1 } else { 2 };
+        term.declared_fn_def_hash = if call_class == 1 { [7; 16] } else { [0; 16] };
+        term.observed_target_count = roles
+            .iter()
+            .filter(|&&role| !matches!(role, 5 | 8 | 10 | 15 | 17))
+            .count() as u32;
+        a.edges = roles
+            .iter()
+            .enumerate()
+            .map(|(ordinal, &role)| ControlEdge {
+                body: 0,
+                from_block: 0,
+                ordinal: ordinal as u32,
+                target_block: 0,
+                role,
+                operational: !matches!(role, 14 | 15),
+                switch_value: if role == 2 {
+                    [255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                } else {
+                    [0; 16]
+                },
+            })
+            .collect();
+        a.control_ledgers[0].edges = CountPair {
+            visited: a.edges.len() as u64,
+            emitted: a.edges.len() as u64,
+        };
+        let bytes = control::encode(&a, std::slice::from_ref(&trusted), &limits)
+            .unwrap_or_else(|e| panic!("encode kind {kind} roles {roles:?}: {e:?}"));
+        assert_eq!(
+            control::decode(&bytes, &[trusted], &limits).unwrap(),
+            a,
+            "kind {kind} roles {roles:?}"
+        );
+    }
+}
+
+#[test]
+fn v2_rejects_absent_sentinel_as_present_id_and_missing_asm_fallthrough() {
+    let limits = ControlLimits::qualification();
+    for mutate in 0..4 {
+        let (_, mut a, trusted) = control_fixture();
+        match mutate {
+            0 => a.base.sources[0].id = u32::MAX,
+            1 => a.base.bodies[0].id = u32::MAX,
+            2 => a.base.sites[0].local_id = u32::MAX,
+            3 => a.span_frames[0].source_id = Some(u32::MAX),
+            _ => unreachable!(),
+        }
+        assert!(
+            control::encode(&a, &[trusted], &limits).is_err(),
+            "sentinel mutant {mutate}"
+        );
+    }
+    let (_, mut a, trusted) = control_fixture();
+    a.terminators[0].kind = 15;
+    a.terminators[0].term_flags = 1; // ordinary asm has mandatory fallthrough
+    a.terminators[0].unwind_action = 2;
+    a.terminators[0].observed_target_count = 1;
+    a.edges.push(ControlEdge {
+        body: 0,
+        from_block: 0,
+        ordinal: 0,
+        target_block: 0,
+        role: 16, // a label alone cannot satisfy fallthrough
+        operational: true,
+        switch_value: [0; 16],
+    });
+    a.control_ledgers[0].edges = CountPair {
+        visited: 1,
+        emitted: 1,
+    };
+    assert!(control::encode(&a, &[trusted], &limits).is_err());
+}
+
+#[test]
+fn v2_duplicate_dangling_conflicting_and_oversized_rows_reject() {
+    let limits = ControlLimits::qualification();
+    for mutate in 0..6 {
+        let (_, mut a, trusted) = control_fixture();
+        match mutate {
+            0 => a.scopes.push(a.scopes[0].clone()),
+            1 => a.statements[0].source_scope = 99,
+            2 => {
+                a.terminators[0].kind = 1;
+                a.terminators[0].observed_target_count = 1;
+                a.edges.push(ControlEdge {
+                    body: 0,
+                    from_block: 0,
+                    ordinal: 0,
+                    target_block: 99,
+                    role: 1,
+                    operational: true,
+                    switch_value: [0; 16],
+                });
+                a.control_ledgers[0].edges = CountPair {
+                    visited: 1,
+                    emitted: 1,
+                };
+            }
+            3 => a.span_frames.push(a.span_frames[0].clone()),
+            4 => a.span_frames[0].label = "x".repeat(limits.span_label_bytes + 1),
+            5 => a.control_ledgers[0].blocks.emitted = 2,
+            _ => unreachable!(),
+        }
+        assert!(
+            control::encode(&a, &[trusted], &limits).is_err(),
+            "structural mutant {mutate}"
+        );
+    }
+    let (v1, _, trusted) = control_fixture();
+    let bytes = independent_v2_golden(&v1);
+    let mut tight = limits;
+    tight.base.artifact_bytes = bytes.len() - 1;
+    assert!(control::decode(&bytes, &[trusted], &tight).is_err());
+}
+
+// This v2 oracle assembles every byte from the independently assembled v1
+// prefix and literal control rows. It never calls the production v2 encoder.
+fn independent_v2_golden(v1: &[u8]) -> Vec<u8> {
+    let old_commit = frame_offset(v1, 6);
+    let mut payload = v1[96..old_commit].to_vec();
+    let mut domain = |id: u16, count: u64| {
+        let mut p = Vec::new();
+        p.extend_from_slice(&id.to_le_bytes());
+        p.extend_from_slice(&1_u16.to_le_bytes());
+        p.extend_from_slice(&1_u16.to_le_bytes());
+        p.extend_from_slice(&0_u16.to_le_bytes());
+        p.extend_from_slice(&count.to_le_bytes());
+        put_frame(&mut payload, 7, 1, &p);
+    };
+    domain(1, 1);
+    domain(2, 4);
+    domain(3, 5);
+    let mut scope = Vec::new();
+    scope.extend_from_slice(&0_u32.to_le_bytes());
+    scope.extend_from_slice(&0_u32.to_le_bytes());
+    scope.extend_from_slice(&u32::MAX.to_le_bytes());
+    scope.extend_from_slice(&0_u16.to_le_bytes());
+    scope.extend_from_slice(&0_u16.to_le_bytes());
+    put_frame(&mut payload, 8, 1, &scope);
+    let mut block = Vec::new();
+    block.extend_from_slice(&0_u32.to_le_bytes());
+    block.extend_from_slice(&0_u32.to_le_bytes());
+    block.extend_from_slice(&2_u32.to_le_bytes());
+    block.extend_from_slice(&[0, 0, 0, 0]);
+    put_frame(&mut payload, 9, 1, &block);
+    for (index, kind) in [(0_u32, 11_u16), (1, 1)] {
+        let mut statement = Vec::new();
+        statement.extend_from_slice(&0_u32.to_le_bytes());
+        statement.extend_from_slice(&0_u32.to_le_bytes());
+        statement.extend_from_slice(&index.to_le_bytes());
+        statement.extend_from_slice(&kind.to_le_bytes());
+        statement.extend_from_slice(&0_u16.to_le_bytes());
+        statement.extend_from_slice(&0_u32.to_le_bytes());
+        put_frame(&mut payload, 10, 1, &statement);
+    }
+    let mut terminator = Vec::new();
+    terminator.extend_from_slice(&0_u32.to_le_bytes());
+    terminator.extend_from_slice(&0_u32.to_le_bytes());
+    terminator.extend_from_slice(&5_u16.to_le_bytes());
+    terminator.extend_from_slice(&0_u16.to_le_bytes());
+    terminator.extend_from_slice(&0_u32.to_le_bytes());
+    terminator.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0]);
+    terminator.extend_from_slice(&[0; 16]);
+    terminator.extend_from_slice(&0_u32.to_le_bytes());
+    assert_eq!(terminator.len(), 44);
+    put_frame(&mut payload, 11, 1, &terminator);
+    for (owner, secondary, start, end) in [
+        (1_u8, 0_u32, 0_u64, 0_u64),
+        (3, 0, 0, 0),
+        (3, 1, 240, 246),
+        (4, 0, 0, 0),
+    ] {
+        let mut span = Vec::new();
+        span.extend_from_slice(&0_u32.to_le_bytes());
+        span.extend_from_slice(&[owner, 1]);
+        span.extend_from_slice(&0_u16.to_le_bytes());
+        span.extend_from_slice(&0_u32.to_le_bytes());
+        span.extend_from_slice(&secondary.to_le_bytes());
+        span.extend_from_slice(&0_u32.to_le_bytes());
+        span.extend_from_slice(&start.to_le_bytes());
+        span.extend_from_slice(&end.to_le_bytes());
+        span.extend_from_slice(&0_u16.to_le_bytes());
+        span.extend_from_slice(&0_u16.to_le_bytes());
+        assert_eq!(span.len(), 40);
+        put_frame(&mut payload, 13, 1, &span);
+    }
+    let mut ledger = Vec::new();
+    ledger.extend_from_slice(&0_u32.to_le_bytes());
+    ledger.extend_from_slice(&1_u16.to_le_bytes());
+    ledger.extend_from_slice(&1_u16.to_le_bytes());
+    for n in [1_u64, 1, 2, 1, 0, 4] {
+        ledger.extend_from_slice(&n.to_le_bytes());
+        ledger.extend_from_slice(&n.to_le_bytes());
+    }
+    assert_eq!(ledger.len(), 104);
+    put_frame(&mut payload, 14, 1, &ledger);
+    let unit: [u8; 32] = v1[64..96].try_into().unwrap();
+    let manifest: [u8; 32] = v1[old_commit + 8 + 32..old_commit + 8 + 64]
+        .try_into()
+        .unwrap();
+    let mut commit = Vec::new();
+    commit.extend_from_slice(&unit);
+    commit.extend_from_slice(&manifest);
+    commit.extend_from_slice(&0_u32.to_le_bytes());
+    commit.extend_from_slice(&1_u16.to_le_bytes());
+    commit.extend_from_slice(&0_u16.to_le_bytes());
+    for n in [14_u64, 1, 1, 1, 1, 3, 1, 1, 2, 1, 0, 4, 1] {
+        commit.extend_from_slice(&n.to_le_bytes());
+    }
+    assert_eq!(commit.len(), 176);
+    put_frame(&mut payload, 6, 1, &commit);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"LCPGRF2\0");
+    out.extend_from_slice(&2_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&96_u32.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(&32_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&sha(&payload));
+    out.extend_from_slice(&unit);
+    assert_eq!(out.len(), 96);
+    out.extend_from_slice(&payload);
+    out
+}
+
+#[test]
+fn v2_independently_assembled_exact_golden() {
+    let (v1, artifact, trusted) = control_fixture();
+    let expected = independent_v2_golden(&v1);
+    let actual = control::encode(
+        &artifact,
+        std::slice::from_ref(&trusted),
+        &ControlLimits::qualification(),
+    )
+    .unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        control::decode(&expected, &[trusted], &ControlLimits::qualification()).unwrap(),
+        artifact
+    );
+    assert_eq!(
+        hex(&sha(&expected)),
+        "dce2f5bc7c26f6d66b368ca8d58b57367a7f1009d8a78493786c4f5c27dadf47"
+    );
+}
+
+fn nth_frame_offset(bytes: &[u8], tag: u16, nth: usize) -> usize {
+    let mut at = 96;
+    let mut seen = 0;
+    while at < bytes.len() {
+        let found = u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+        if found == tag {
+            if seen == nth {
+                return at;
+            }
+            seen += 1;
+        }
+        let n = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        at += 8 + n;
+    }
+    panic!("missing frame {tag} occurrence {nth}");
+}
+
+#[test]
+fn v2_required_domain_join_count_span_and_ledger_mutants_fail_closed() {
+    let (v1, _, trusted) = control_fixture();
+    let golden = independent_v2_golden(&v1);
+    let limits = ControlLimits::qualification();
+    let mut mutants = Vec::new();
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 7, 1);
+    mutant[at + 8 + 2] = 2; // unsupported domain revision
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 7, 2);
+    mutant[at] = 15; // unknown required frame
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 8, 0);
+    mutant[at + 8 + 8] = 0; // scope0 becomes its own parent
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 10, 1);
+    mutant[at + 8 + 12] = 11; // SITE points at Nop, not Assign
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 11, 0);
+    mutant[at + 8 + 40] = 1; // independently declared target count disagrees
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 13, 2);
+    mutant[at + 8 + 5] = 4; // generated state with root expansion kind
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 13, 2);
+    mutant[at + 8 + 20] = 239; // SITE root span begins at different byte
+    mutants.push(mutant);
+    let mut mutant = golden.clone();
+    let at = nth_frame_offset(&mutant, 14, 0);
+    mutant[at + 8 + 8] = 2; // scope visited != emitted/rows
+    mutants.push(mutant);
+    for (i, mutant) in mutants.iter_mut().enumerate() {
+        recalc_payload_hash(mutant);
+        assert!(
+            control::decode(mutant, std::slice::from_ref(&trusted), &limits).is_err(),
+            "mutant {i}"
+        );
+    }
+    assert_eq!(
+        decode(&golden, &[trusted], &Limits::local_test()),
+        Err(Error::UnsupportedSchema)
+    );
+}
+
+#[test]
+fn v2_obsolete_terminator_length_partial_commit_and_caps_fail_closed() {
+    let (v1, a, trusted) = control_fixture();
+    let golden = independent_v2_golden(&v1);
+    let limits = ControlLimits::qualification();
+    let mut short = golden.clone();
+    let term = nth_frame_offset(&short, 11, 0);
+    short.drain(term + 8 + 40..term + 8 + 44);
+    short[term + 4..term + 8].copy_from_slice(&40_u32.to_le_bytes());
+    let payload_len = (short.len() - 96) as u64;
+    short[16..24].copy_from_slice(&payload_len.to_le_bytes());
+    recalc_payload_hash(&mut short);
+    assert!(control::decode(&short, std::slice::from_ref(&trusted), &limits).is_err());
+    assert!(
+        control::decode(
+            &golden[..golden.len() - 1],
+            std::slice::from_ref(&trusted),
+            &limits
+        )
+        .is_err()
+    );
+    let mut tight = limits;
+    tight.span_frames = 3;
+    assert!(control::encode(&a, std::slice::from_ref(&trusted), &tight).is_err());
+    let mut wrong = trusted;
+    wrong.bytes[0] ^= 1;
+    assert!(control::decode(&golden, &[wrong], &limits).is_err());
+}
+
+#[test]
+fn v2_max_depth_ancestry_and_rejection_teardown_on_64k_stack() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let (_, mut a, trusted) = control_fixture();
+            a.span_frames.retain(|s| s.owner_kind != 1);
+            for depth in 0_u16..256 {
+                let root = depth == 255;
+                a.span_frames.push(SpanFrame {
+                    body: 0,
+                    owner_kind: 1,
+                    span_state: if root { 1 } else { 4 },
+                    depth,
+                    primary: 0,
+                    secondary: 0,
+                    source_id: root.then_some(0),
+                    start: 0,
+                    end: 0,
+                    expansion_kind: if root { 0 } else { 1 },
+                    label: if root { String::new() } else { "m".into() },
+                });
+            }
+            a.control_ledgers[0].span_frames = CountPair {
+                visited: 259,
+                emitted: 259,
+            };
+            let limits = ControlLimits::qualification();
+            let bytes = control::encode(&a, std::slice::from_ref(&trusted), &limits).unwrap();
+            assert_eq!(
+                control::decode(&bytes, std::slice::from_ref(&trusted), &limits)
+                    .unwrap()
+                    .span_frames
+                    .len(),
+                259
+            );
+            let mut broken = a;
+            broken
+                .span_frames
+                .retain(|s| !(s.owner_kind == 1 && s.depth == 255));
+            assert!(control::encode(&broken, &[trusted], &limits).is_err());
+            drop(broken);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+#[ignore = "qualification-only: 262144 statements plus owner spans on a 64 KiB worker"]
+fn v2_qualification_statement_cap_on_64k_stack() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            const COUNT: usize = 262_144;
+            let (_, mut a, trusted) = control_fixture();
+            a.statements.clear();
+            a.statements.try_reserve_exact(COUNT).unwrap();
+            a.span_frames.retain(|s| s.owner_kind != 3);
+            a.span_frames.try_reserve_exact(COUNT).unwrap();
+            for index in 0..COUNT {
+                let index = u32::try_from(index).unwrap();
+                let site = index == 1;
+                a.statements.push(ControlStatement {
+                    body: 0,
+                    block: 0,
+                    index,
+                    kind: if site { 1 } else { 11 },
+                    source_scope: 0,
+                });
+                a.span_frames.push(SpanFrame {
+                    body: 0,
+                    owner_kind: 3,
+                    span_state: 1,
+                    depth: 0,
+                    primary: 0,
+                    secondary: index,
+                    source_id: Some(0),
+                    start: if site { 240 } else { 0 },
+                    end: if site { 246 } else { 0 },
+                    expansion_kind: 0,
+                    label: String::new(),
+                });
+            }
+            a.blocks[0].statement_count = COUNT as u32;
+            a.control_ledgers[0].statements = CountPair {
+                visited: COUNT as u64,
+                emitted: COUNT as u64,
+            };
+            a.control_ledgers[0].span_frames = CountPair {
+                visited: (COUNT + 2) as u64,
+                emitted: (COUNT + 2) as u64,
+            };
+            let limits = ControlLimits::qualification();
+            let bytes = control::encode(&a, std::slice::from_ref(&trusted), &limits).unwrap();
+            assert!(bytes.len() < limits.base.artifact_bytes);
+            let parsed = control::decode(&bytes, &[trusted], &limits).unwrap();
+            assert_eq!(parsed.statements.len(), COUNT);
+            assert_eq!(parsed.span_frames.len(), COUNT + 2);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+#[ignore = "qualification-only: 262144 typed SwitchInt edges on a 64 KiB worker"]
+fn v2_qualification_edge_cap_on_64k_stack() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            const COUNT: usize = 262_144;
+            let (_, mut a, trusted) = control_fixture();
+            a.terminators[0].kind = 2;
+            a.terminators[0].switch_type = 4;
+            a.terminators[0].switch_bits = 128;
+            a.terminators[0].observed_target_count = COUNT as u32;
+            a.edges.try_reserve_exact(COUNT).unwrap();
+            for ordinal in 0..COUNT - 1 {
+                a.edges.push(libcpg_rust_fact_wire::control::Edge {
+                    body: 0,
+                    from_block: 0,
+                    ordinal: ordinal as u32,
+                    target_block: 0,
+                    role: 2,
+                    operational: true,
+                    switch_value: (ordinal as u128).to_le_bytes(),
+                });
+            }
+            a.edges.push(libcpg_rust_fact_wire::control::Edge {
+                body: 0,
+                from_block: 0,
+                ordinal: (COUNT - 1) as u32,
+                target_block: 0,
+                role: 3,
+                operational: true,
+                switch_value: [0; 16],
+            });
+            a.control_ledgers[0].edges = CountPair {
+                visited: COUNT as u64,
+                emitted: COUNT as u64,
+            };
+            let limits = ControlLimits::qualification();
+            let bytes = control::encode(&a, std::slice::from_ref(&trusted), &limits).unwrap();
+            let parsed = control::decode(&bytes, &[trusted], &limits).unwrap();
+            assert_eq!(parsed.edges.len(), COUNT);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+#[ignore = "qualification-only: 524288 span frames on a 64 KiB worker"]
+fn v2_qualification_span_cap_on_64k_stack() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            const STATEMENTS: usize = 262_143;
+            const SPANS: usize = 524_288;
+            let (_, mut a, trusted) = control_fixture();
+            a.statements.clear();
+            a.statements.try_reserve_exact(STATEMENTS).unwrap();
+            a.span_frames.clear();
+            a.span_frames.try_reserve_exact(SPANS).unwrap();
+            let generated = |owner_kind, primary, secondary| SpanFrame {
+                body: 0,
+                owner_kind,
+                span_state: 4,
+                depth: 0,
+                primary,
+                secondary,
+                source_id: None,
+                start: 0,
+                end: 0,
+                expansion_kind: 4,
+                label: String::new(),
+            };
+            let root = |owner_kind, primary, secondary, depth, start, end| SpanFrame {
+                body: 0,
+                owner_kind,
+                span_state: 1,
+                depth,
+                primary,
+                secondary,
+                source_id: Some(0),
+                start,
+                end,
+                expansion_kind: 0,
+                label: String::new(),
+            };
+            a.span_frames.push(generated(1, 0, 0));
+            a.span_frames.push(root(1, 0, 0, 1, 0, 0));
+            for index in 0..STATEMENTS {
+                let index = u32::try_from(index).unwrap();
+                let site = index == 1;
+                a.statements.push(ControlStatement {
+                    body: 0,
+                    block: 0,
+                    index,
+                    kind: if site { 1 } else { 11 },
+                    source_scope: 0,
+                });
+                if !site {
+                    a.span_frames.push(generated(3, 0, index));
+                }
+                a.span_frames.push(root(
+                    3,
+                    0,
+                    index,
+                    u16::from(!site),
+                    if site { 240 } else { 0 },
+                    if site { 246 } else { 0 },
+                ));
+            }
+            a.span_frames.push(root(4, 0, 0, 0, 0, 0));
+            assert_eq!(a.span_frames.len(), SPANS);
+            a.blocks[0].statement_count = STATEMENTS as u32;
+            a.control_ledgers[0].statements = CountPair {
+                visited: STATEMENTS as u64,
+                emitted: STATEMENTS as u64,
+            };
+            a.control_ledgers[0].span_frames = CountPair {
+                visited: SPANS as u64,
+                emitted: SPANS as u64,
+            };
+            let limits = ControlLimits::qualification();
+            let bytes = control::encode(&a, std::slice::from_ref(&trusted), &limits).unwrap();
+            let parsed = control::decode(&bytes, &[trusted], &limits).unwrap();
+            assert_eq!(parsed.span_frames.len(), SPANS);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+// Property names C0-C8 and C9 are extracted from the Rocq and TLC models,
+// respectively, by verify_control_formal.sh.
+proptest! {
+    #[test]
+    fn prop_c0_version_domains(major in 3_u16..1000) {
+        let (v1, _, trusted) = control_fixture();
+        let mut bytes = independent_v2_golden(&v1);
+        bytes[8..10].copy_from_slice(&major.to_le_bytes());
+        prop_assert_eq!(control::decode(&bytes, &[trusted], &ControlLimits::qualification()), Err(Error::UnsupportedSchema));
+    }
+
+    #[test]
+    fn prop_c1_identity(index in 0_usize..300) {
+        let (v1, _, mut trusted) = control_fixture();
+        let bytes = independent_v2_golden(&v1);
+        trusted.bytes[index] = b'y';
+        prop_assert!(control::decode(&bytes, &[trusted], &ControlLimits::qualification()).is_err());
+    }
+
+    #[test]
+    fn prop_c2_roster_remap(body_id in 1_u32..10_000, source_id in 1_u32..10_000) {
+        let (v1, mut a, trusted) = control_fixture();
+        a.base.bodies[0].id = body_id;
+        a.base.sites[0].body_id = body_id;
+        a.base.sites[0].source_id = source_id;
+        a.base.ledgers[0].body_id = body_id;
+        a.base.sources[0].id = source_id;
+        for s in &mut a.scopes { s.body = body_id; }
+        for b in &mut a.blocks { b.body = body_id; }
+        for s in &mut a.statements { s.body = body_id; }
+        for t in &mut a.terminators { t.body = body_id; }
+        for s in &mut a.span_frames {
+            s.body = body_id;
+            s.source_id = Some(source_id);
+        }
+        for l in &mut a.control_ledgers { l.body = body_id; }
+        let actual = control::encode(&a, &[trusted], &ControlLimits::qualification());
+        prop_assert_eq!(actual, Ok(independent_v2_golden(&v1)));
+    }
+
+    #[test]
+    fn prop_c3_scopes(parent in 0_u32..10_000) {
+        let (_, mut a, trusted) = control_fixture();
+        a.scopes[0].parent_scope = Some(parent);
+        prop_assert!(control::encode(&a, &[trusted], &ControlLimits::qualification()).is_err());
+    }
+
+    #[test]
+    fn prop_c4_partition_site(non_assign in 2_u16..=12) {
+        let (_, mut a, trusted) = control_fixture();
+        a.statements[1].kind = non_assign;
+        prop_assert!(control::encode(&a, &[trusted], &ControlLimits::qualification()).is_err());
+    }
+
+    #[test]
+    fn prop_c5_edges(declared_count in 1_u32..1000) {
+        let (_, mut a, trusted) = control_fixture();
+        a.terminators[0].observed_target_count = declared_count;
+        prop_assert!(control::encode(&a, &[trusted], &ControlLimits::qualification()).is_err());
+    }
+
+    #[test]
+    fn prop_c6_span_chains(depth in 1_u16..256) {
+        let (_, mut a, trusted) = control_fixture();
+        a.span_frames[2].depth = depth;
+        prop_assert!(control::encode(&a, &[trusted], &ControlLimits::qualification()).is_err());
+    }
+
+    #[test]
+    fn prop_c7_ledgers(wrong in 3_u64..1000) {
+        let (_, mut a, trusted) = control_fixture();
+        a.control_ledgers[0].statements.emitted = wrong;
+        prop_assert!(control::encode(&a, &[trusted], &ControlLimits::qualification()).is_err());
+    }
+
+    #[test]
+    fn prop_c8_permutation_bytes(reverse_inputs in any::<bool>(), reverse_statements in any::<bool>(), reverse_spans in any::<bool>()) {
+        let (v1, mut a, trusted) = control_fixture();
+        if reverse_inputs { a.base.inputs.reverse(); }
+        if reverse_statements { a.statements.reverse(); }
+        if reverse_spans { a.span_frames.reverse(); }
+        prop_assert_eq!(control::encode(&a, &[trusted], &ControlLimits::qualification()), Ok(independent_v2_golden(&v1)));
+    }
+
+    #[test]
+    fn prop_c9_fail_closed_partial(failed_gate in 0_u8..7, truncate_at in 0_usize..1024) {
+        let (v1, _, mut trusted) = control_fixture();
+        let mut bytes = independent_v2_golden(&v1);
+        let mut limits = ControlLimits::qualification();
+        match failed_gate {
+            0 => bytes[8..10].copy_from_slice(&3_u16.to_le_bytes()),
+            1 => {
+                let at = nth_frame_offset(&bytes, 7, 0);
+                bytes[at + 8 + 4] = 0;
+                recalc_payload_hash(&mut bytes);
+            }
+            2 => trusted.bytes[0] ^= 1,
+            3 => {
+                let at = nth_frame_offset(&bytes, 10, 1);
+                bytes[at + 8 + 12] = 11;
+                recalc_payload_hash(&mut bytes);
+            }
+            4 => {
+                let at = nth_frame_offset(&bytes, 14, 0);
+                bytes[at + 8 + 8] = 2;
+                recalc_payload_hash(&mut bytes);
+            }
+            5 => limits.scopes = 0,
+            6 => bytes[96] ^= 1,
+            _ => unreachable!(),
+        }
+        prop_assert!(control::decode(&bytes, std::slice::from_ref(&trusted), &limits).is_err());
+        let full = independent_v2_golden(&v1);
+        let cut = truncate_at % full.len();
+        prop_assert!(control::decode(&full[..cut], &[trusted], &ControlLimits::qualification()).is_err());
+    }
+}
 
 #[test]
 fn one_source_manifest_helper_matches_independent_golden_and_rejects_wrong_bytes() {

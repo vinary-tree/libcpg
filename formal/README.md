@@ -5,6 +5,36 @@ whose failure could turn an advisory libcpg result into an unsound compiler or
 security claim. Formal artifacts specify the design before production code is
 written; implementation tests then refine each model invariant.
 
+## Required Rust control-fact wire capability
+
+[`RustFactsControl.v`](rocq/RustFactsControl.v) models the LCPG-RustFacts v2
+control-wire admission boundary. It proves that Complete requires the required
+version/domains, identity, row/roster guard, scope and SITE guards, typed
+edges, closed spans, exact ledgers, and canonical uniqueness. Its independent
+arithmetic lemmas establish the statement-count sum, per-terminator observed
+target cardinality with a separate optional unwind-cleanup edge, finite
+contiguous span depths, and insertion-order-independent canonical membership.
+These are model theorems, not a claim that rustc emitted any particular row or
+that Rust implements the model without error.
+
+[`RustFactsControlPublication.tla`](tla/RustFactsControlPublication.tla)
+separately models the finite wire-return protocol: preflight, row validation,
+final COMMIT sealing, return, and rejection. TLC exhaustively checks all 128
+initial validation-gate combinations and their reachable states for the C9
+wire invariant: no partial or rejected attempt returns Complete. It does not
+model compiler completion or filesystem durability.
+
+The [wire verifier](../rust-facts/wire/scripts/verify_control_formal.sh) runs
+`coqc`, `coqchk`, and TLC in self-cleaning disk-backed scratch, then extracts every
+C0–C9 `PROPERTY` annotation and requires its named Rust property test and
+production anchor. The [v2 interchange contract and evidence
+ledger](../rust-facts/wire/docs/control-v2.md) identifies the negative mutants,
+independent byte golden, resource caps, and trust boundary. C2's full
+compiler-roster witness, C5's actual MIR fields, C6's actual span ancestry,
+and the full-compile publication gate remain producer/driver refinement
+obligations. Finite or deductive proof over this model does not automatically
+verify the Rust program or its machine-resource bounds.
+
 ## Pinned Rust first-site Copy/Move facts
 
 The narrow Rust-fact producer extends the earlier zero-eligible structural
