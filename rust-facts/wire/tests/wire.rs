@@ -464,6 +464,50 @@ fn v2_required_domain_join_count_span_and_ledger_mutants_fail_closed() {
 }
 
 #[test]
+fn v2_nonroot_scope_parent_outside_body_fails_closed() {
+    let (_, mut artifact, trusted) = control_fixture();
+    artifact.scopes.push(ControlScope {
+        body: 0,
+        scope: 1,
+        parent_scope: Some(0),
+        inlined: false,
+    });
+    let mut child_span = artifact.span_frames[0].clone();
+    child_span.primary = 1;
+    artifact.span_frames.push(child_span);
+    artifact.span_frames.sort_by_key(|span| {
+        (
+            span.body,
+            span.owner_kind,
+            span.primary,
+            span.secondary,
+            span.depth,
+        )
+    });
+    artifact.control_ledgers[0].scopes = CountPair {
+        visited: 2,
+        emitted: 2,
+    };
+    artifact.control_ledgers[0].span_frames = CountPair {
+        visited: 5,
+        emitted: 5,
+    };
+    let limits = ControlLimits::qualification();
+    let mut wire = control::encode(&artifact, std::slice::from_ref(&trusted), &limits).unwrap();
+    assert_eq!(
+        control::decode(&wire, std::slice::from_ref(&trusted), &limits).unwrap(),
+        artifact
+    );
+    let child_scope = nth_frame_offset(&wire, 8, 1);
+    wire[child_scope + 8 + 8..child_scope + 8 + 12].copy_from_slice(&9_u32.to_le_bytes());
+    recalc_payload_hash(&mut wire);
+    assert_eq!(
+        control::decode(&wire, &[trusted], &limits),
+        Err(Error::Malformed("scope tree"))
+    );
+}
+
+#[test]
 fn v2_obsolete_terminator_length_partial_commit_and_caps_fail_closed() {
     let (v1, a, trusted) = control_fixture();
     let golden = independent_v2_golden(&v1);

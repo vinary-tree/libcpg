@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+# T4a3: observed during a shared Cargo-target mutation experiment; the
+# unmutated suite passes this seed in a clean, isolated target.
+cc 61e4a1bd8ae0dd97292b737f0b1b6fbc93d06a165325e1ddadd2e23f3d58f057 # shrinks to failed_gate = 4, truncate_at = 0

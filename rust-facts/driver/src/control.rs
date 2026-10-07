@@ -786,6 +786,43 @@ mod formal_properties {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2048))]
         #[test]
+        fn prop_d1_complete_needs_exact_owner_roster(
+            bodies in 0_usize..4096,
+            visited in 0_usize..4097,
+            body_rows in 0_usize..4097,
+        ) {
+            let closure = ControlClosure {
+                bodies, visited, body_rows, ledger_rows: bodies,
+                observed_targets: 0, emitted_targets: 0,
+            };
+            prop_assert_eq!(closure.is_closed(), visited == bodies && body_rows == bodies);
+        }
+
+        #[test]
+        fn prop_d4_dropped_target_forbids_candidate(
+            bodies in 0_usize..4096,
+            observed in 0_u64..262144,
+            missing in 1_u64..1024,
+        ) {
+            let closure = ControlClosure {
+                bodies, visited: bodies, body_rows: bodies, ledger_rows: bodies,
+                observed_targets: observed + missing,
+                emitted_targets: observed,
+            };
+            prop_assert!(!closure.is_closed());
+        }
+
+        #[test]
+        fn prop_d5_dropped_ledger_forbids_candidate(bodies in 1_usize..4096) {
+            let closure = ControlClosure {
+                bodies, visited: bodies, body_rows: bodies,
+                ledger_rows: bodies - 1,
+                observed_targets: 0, emitted_targets: 0,
+            };
+            prop_assert!(!closure.is_closed());
+        }
+
+        #[test]
         fn d1_d4_d5_closed_scan_requires_exact_body_ledger_and_target_coverage(
             bodies in 0_usize..4096,
             visited in 0_usize..4097,

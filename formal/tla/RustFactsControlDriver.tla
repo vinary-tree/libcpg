@@ -158,4 +158,16 @@ D5_DroppedLedgerForbidsCandidate == phase = "Candidate" =>
 D6_CancelForbidsComplete == cancelled => result # "Complete"
 D7_IncompleteNeverComplete == phase = "Incomplete" => result = "Incomplete"
 
+\* Executable refinement obligations: each finite invariant has a generated
+\* property test and an implementation anchor. The qualification script checks
+\* both directions; these checks do not by themselves prove Rust refinement.
+\* PROPERTY D0 prop_d0_provisional_worker_frame_is_not_a_receipt ANCHOR worker_frame
+\* PROPERTY D1 prop_d1_complete_needs_exact_owner_roster ANCHOR is_closed
+\* PROPERTY D2 prop_d2_failed_full_compiler_cannot_form_first_site_candidate ANCHOR prepare_facts
+\* PROPERTY D3 prop_d3_complete_needs_all_independent_gates ANCHOR may_publish
+\* PROPERTY D4 prop_d4_dropped_target_forbids_candidate ANCHOR check_successors
+\* PROPERTY D5 prop_d5_dropped_ledger_forbids_candidate ANCHOR is_closed
+\* PROPERTY D6 prop_d6_cancelled_reservation_forbids_commit ANCHOR reserve_commit
+\* PROPERTY D7 prop_d7_incomplete_worker_status_never_parses_as_wire ANCHOR parse_worker
+
 =============================================================================

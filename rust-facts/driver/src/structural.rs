@@ -688,6 +688,29 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
         #[test]
+        fn prop_d2_failed_full_compiler_cannot_form_first_site_candidate(
+            body_count in 0_usize..4096,
+            visited_bodies in 0_usize..4096,
+            ledger_count in 0_usize..4096,
+            eligible_sites in 0_u64..16384,
+            emitted_rows in 0_u64..16384,
+        ) {
+            let observations = FirstSiteObservations {
+                full_compilation_success: false,
+                identity_checked: true,
+                within_caps: true,
+                source_checked: true,
+                canonical_wire: true,
+                body_count,
+                visited_bodies,
+                ledger_count,
+                eligible_sites,
+                emitted_rows,
+            };
+            prop_assert!(!complete_first_site(observations));
+        }
+
+        #[test]
         fn bounded_counter_matches_integer_oracle(count in any::<usize>()) {
             for cap in [BODY_CAP, BLOCK_CAP, STATEMENT_CAP, OBSERVED_USE_CAP] {
                 let expected = count.checked_add(1).filter(|next| *next <= cap);

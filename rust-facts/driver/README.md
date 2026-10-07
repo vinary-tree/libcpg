@@ -4,6 +4,8 @@ These nested crates provide the first libcpg Rust-fact producer. T3a2 prepares *
 
 T4a2 adds an isolated, additive [Built-MIR control v2 producer](docs/control-driver.md) over the same pinned compiler invocation. It retains v1 behavior and uses separate `prepare_control`, `--publish-control`, `.control.complete`, and `verify_control_published` entrypoints. The control document defines the exact row, source-span, publication, formal, test, and unsupported-profile boundaries; it must not be read as a claim that the v2 source leaf has already passed an independent review or been merged into the protected branch.
 
+T4a3's [adversarial control-qualification ledger](docs/control-qualification.md) maps the D0–D7 model invariants to generated properties and production anchors, adds an independent pinned-rustc observation oracle, and reuses the existing v2 wire golden corpus. Its isolated evidence does not by itself satisfy the separate independent-review or integration gates.
+
 The development profile is host-specific and analysis-only. It is not a product runtime dependency. T3a1 independently verified the **bounded host-service controls and a fixed probe**, not arbitrary Cargo workloads. This task qualifies its own fixed driver, CLI, Clippy, and wire workloads in `scripts/qualify.sh`; it reuses the unchanged T3a1 controls without claiming that T3a1 admitted these new commands.
 
 ![Source authority and preparation flow](docs/source-authority.svg)

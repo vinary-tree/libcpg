@@ -1248,6 +1248,15 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
         #[test]
+        fn prop_d0_provisional_worker_frame_is_not_a_receipt(payload in proptest::collection::vec(any::<u8>(), 0..128)) {
+            let frame = worker_frame(1, &payload).unwrap();
+            prop_assert_ne!(frame.get(..8), Some(RECEIPT_MAGIC.as_slice()));
+            if payload.len() < 96 {
+                prop_assert!(parse_worker(&frame).is_err());
+            }
+        }
+
+        #[test]
         fn failed_or_cancelled_never_publishes(mask in any::<u8>()) {
             let o = PublicationObservation {
                 full_compile: mask & 1 != 0,
@@ -1262,6 +1271,38 @@ mod tests {
             if !o.full_compile || !o.not_cancelled {
                 prop_assert!(!may_publish(o));
             }
+        }
+
+        #[test]
+        fn prop_d3_complete_needs_all_independent_gates(mask in any::<u8>()) {
+            let o = PublicationObservation {
+                full_compile: mask & 1 != 0,
+                wire_valid: mask & 2 != 0,
+                source_equal: mask & 4 != 0,
+                within_caps: mask & 8 != 0,
+                child_reaped: mask & 16 != 0,
+                not_cancelled: mask & 32 != 0,
+                stage_synced: mask & 64 != 0,
+            };
+            prop_assert_eq!(may_publish(o), mask & 127 == 127);
+        }
+
+        #[test]
+        fn prop_d6_cancelled_reservation_forbids_commit(cancel_first in any::<bool>()) {
+            let token = CancellationToken::new();
+            if cancel_first {
+                prop_assert!(token.request_cancel());
+                prop_assert!(!token.reserve_commit());
+            } else {
+                prop_assert!(token.reserve_commit());
+                prop_assert!(!token.request_cancel());
+            }
+        }
+
+        #[test]
+        fn prop_d7_incomplete_worker_status_never_parses_as_wire(code in any::<u8>()) {
+            let frame = worker_frame(2, &[code]).unwrap();
+            prop_assert!(parse_worker(&frame).is_err());
         }
     }
 
