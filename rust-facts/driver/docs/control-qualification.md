@@ -77,6 +77,8 @@ The retained counterexample is checked into the wire test source, so replay does
 
 Run from this isolated worktree with the pinned `nightly-2026-09-03` toolchain. Scratch must be disk-backed under `/var/tmp`, never the RAM-backed `/tmp`. The formal scripts allocate and clean their own `/var/tmp` directories. Use a task-specific `CARGO_TARGET_DIR` on disk, one cargo job, the admitted environment, and the existing bounded service profile for CLI lifecycle tests. Do not treat an unchecked unbounded local test as equivalent to the service-profile result.
 
+The fixed service uses `-Cprefer-dynamic -Cdebuginfo=0` for every workload. An initial exact-commit library test build under the historical debug-symbol setting was killed by the unchanged 64 MiB `LimitFSIZE` before any test executed; the measured peak was only 561 MiB under the 16 GiB memory cap. The consistent build-only flag reduces object size without weakening the file-size limit or changing source/wire behavior. A successful rerun, not that failed attempt, is required evidence.
+
 ```sh
 rust-facts/driver/scripts/verify_control_qualification.sh
 rustup run nightly-2026-09-03 cargo test --offline -j 1 \

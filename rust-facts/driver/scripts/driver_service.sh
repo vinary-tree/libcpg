@@ -33,13 +33,10 @@ printf 'PRIVATE_BUILD_SCRATCH=%s\n' "$scratch"
 manifest="$driver_dir/Cargo.toml"
 wire_manifest="$worktree/rust-facts/wire/Cargo.toml"
 cli_manifest="$worktree/rust-facts/driver-cli/Cargo.toml"
-rustflags=-Cprefer-dynamic
-if [[ $mode == cli-control ]]; then
-    # T4a2's enlarged debug .rlib exceeds the unchanged 64 MiB service
-    # LimitFSIZE. Keep that safety limit; only omit nonsemantic debug symbols
-    # for the additive v2 fixed-binary lifecycle qualification.
-    rustflags='-Cprefer-dynamic -Cdebuginfo=0'
-fi
+# The enlarged v2 driver debug .rlib exceeds the unchanged 64 MiB service
+# LimitFSIZE for both library and CLI test modes. Keep that safety limit and
+# omit build-only debug symbols consistently for every fixed workload.
+rustflags='-Cprefer-dynamic -Cdebuginfo=0'
 clean_env=(/usr/bin/env -i
     HOME=/home/dylon
     PATH=/home/dylon/.cargo/bin:/usr/bin:/bin
