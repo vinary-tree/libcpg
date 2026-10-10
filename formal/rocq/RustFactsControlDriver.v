@@ -96,3 +96,36 @@ Proof.
   rewrite (failed_compiler_forbids_complete _ Hfailed).
   reflexivity.
 Qed.
+
+(** Closed invocation-mode grammar for an additional pinned abort witness.
+    [DefaultUnwind] emits the existing fixed argv. [ExplicitAbort] adds only
+    the fixed [-C panic=abort] pair. This proves separation of the typed
+    alternatives, not collision resistance of the wire's digest or rustc
+    semantics. The executable test checks the actual argv/identity path. *)
+Inductive PanicProfile := DefaultUnwind | ExplicitAbort.
+
+Definition panic_profile_tag (p : PanicProfile) : nat :=
+  match p with DefaultUnwind => 0 | ExplicitAbort => 1 end.
+
+Theorem panic_profile_tag_injective : forall a b,
+  panic_profile_tag a = panic_profile_tag b -> a = b.
+Proof.
+  destruct a, b; simpl; intros H; try reflexivity; discriminate.
+Qed.
+(* PROPERTY P0 prop_p0_panic_profile_fixed_argv_is_distinct ANCHOR compiler_argv *)
+
+(** The lexer may admit an [extern] token only when the next two
+    nontrivia tokens are the exact C ABI literal and [fn]. A foreign block
+    or an [extern crate] cannot satisfy this pair. *)
+Inductive ExternFollower := CAbiLiteral | FunctionKeyword | ForeignBlock | OtherFollower.
+
+Definition admitted_extern_followers (first second : ExternFollower) : bool :=
+  match first, second with CAbiLiteral, FunctionKeyword => true | _, _ => false end.
+
+Theorem admitted_extern_is_local_c_function : forall first second,
+  admitted_extern_followers first second = true ->
+  first = CAbiLiteral /\ second = FunctionKeyword.
+Proof.
+  destruct first, second; simpl; intros H; try discriminate; auto.
+Qed.
+(* PROPERTY P1 prop_p1_extern_lexer_admits_only_local_c_abi_function_pair ANCHOR reject_external_constructs *)

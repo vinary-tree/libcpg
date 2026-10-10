@@ -5,18 +5,29 @@
 extern crate rustc_driver;
 
 use libcpg_rust_fact_driver::{
-    BuildSpec, DriverError, IncompleteReason, PinnedCompiler, SourceSnapshot, StructuralOutcome,
-    prepare_control, prepare_structural,
+    BuildSpec, DriverError, IncompleteReason, PanicProfile, PinnedCompiler, SourceSnapshot,
+    StructuralOutcome, prepare_control, prepare_structural,
 };
 use libcpg_rust_fact_wire::{TrustedSource, control};
 use std::fs;
 
 fn compile(source: &[u8]) -> (StructuralOutcome, TrustedSource) {
+    compile_with_panic(source, PanicProfile::DefaultUnwind)
+}
+
+fn compile_with_panic(
+    source: &[u8],
+    panic_profile: PanicProfile,
+) -> (StructuralOutcome, TrustedSource) {
     let directory = tempfile::tempdir().expect("private fixture");
     let path = directory.path().join("unit.rs");
     fs::write(&path, source).expect("write fixture");
-    let snapshot = SourceSnapshot::capture(&BuildSpec::one_file(path, PinnedCompiler::CURRENT))
-        .expect("pinned source");
+    let snapshot = SourceSnapshot::capture(&BuildSpec::one_file_with_panic(
+        path,
+        PinnedCompiler::CURRENT,
+        panic_profile,
+    ))
+    .expect("pinned source");
     let trusted = TrustedSource {
         path_label: snapshot
             .canonical_path()
@@ -222,7 +233,8 @@ fn pinned_panic_macro_source_is_explicit_observation() {
 #[test]
 fn source_profile_rejects_external_abi_and_source_generating_macros() {
     for source in [
-        b"pub extern \"C\" fn terminating() { panic!(\"stop\") }\n".as_slice(),
+        b"extern \"C\" { fn imported(); }\n".as_slice(),
+        b"extern crate std;\n".as_slice(),
         b"macro_rules! stop { () => { panic!(\"stop\") }; } pub fn f() { stop!() }\n".as_slice(),
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -233,4 +245,46 @@ fn source_profile_rejects_external_abi_and_source_generating_macros() {
             Err(DriverError::UnsupportedSourceConstruct)
         ));
     }
+}
+
+#[test]
+fn pinned_local_c_abi_and_abort_modes_are_executed_and_identity_separated() {
+    let source = b"pub extern \"C\" fn terminating() { panic!(\"stop\") }\n";
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("unit.rs");
+    fs::write(&path, source).unwrap();
+    let mut identities = Vec::new();
+    for profile in [PanicProfile::DefaultUnwind, PanicProfile::ExplicitAbort] {
+        let snapshot = SourceSnapshot::capture(&BuildSpec::one_file_with_panic(
+            path.clone(),
+            PinnedCompiler::CURRENT,
+            profile,
+        ))
+        .expect("local C ABI definition is owned source");
+        let trusted = TrustedSource {
+            path_label: snapshot.canonical_path().to_str().unwrap().to_owned(),
+            bytes: source.to_vec(),
+        };
+        let StructuralOutcome::Candidate(candidate) = prepare_control(snapshot).unwrap() else {
+            panic!("full pinned compiler must yield a candidate for both closed panic profiles")
+        };
+        let argv = candidate.prepared().argv();
+        assert_eq!(
+            argv.windows(2).any(|pair| pair == ["-C", "panic=abort"]),
+            profile == PanicProfile::ExplicitAbort
+        );
+        let artifact = control::decode(
+            candidate.bytes(),
+            &[trusted],
+            &control::ControlLimits::qualification(),
+        )
+        .unwrap();
+        assert!(!artifact.base.bodies.is_empty());
+        assert!(artifact.terminators.iter().any(|term| term.kind == 8));
+        identities.push(candidate.bytes()[64..96].to_vec());
+    }
+    assert_ne!(
+        identities[0], identities[1],
+        "mode is part of unit identity"
+    );
 }

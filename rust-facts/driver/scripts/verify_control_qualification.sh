@@ -38,6 +38,43 @@ for i in {0..7}; do
     }
 done
 
+# The closed panic-mode and local-C-ABI lexer lemmas are separate Rocq
+# obligations, not silently folded into the older D0-D7 TLA+ gate model.
+profile_model="$worktree/formal/rocq/RustFactsControlDriver.v"
+profile_source="$worktree/rust-facts/driver/src/lib.rs"
+mapfile -t profile_mappings < <(rg -o 'PROPERTY P[0-1] prop_p[0-1]_[[:alnum:]_]+ ANCHOR [[:alnum:]_]+' "$profile_model" | sort -V)
+[[ ${#profile_mappings[@]} -eq 2 ]] || { printf 'expected exactly two P0-P1 property mappings\n' >&2; exit 1; }
+declare -a mapped_profile_properties=()
+for i in 0 1; do
+    read -r marker invariant property anchor_keyword anchor <<< "${profile_mappings[i]}"
+    [[ $marker == PROPERTY && $invariant == "P$i" && $property == prop_p$i* && $anchor_keyword == ANCHOR ]] || {
+        printf 'missing or out-of-order P%s property mapping\n' "$i" >&2
+        exit 1
+    }
+    rg -q "fn ${property}\\(" "$profile_source" || {
+        printf 'profile lemma has no Rust property test: %s\n' "$property" >&2
+        exit 1
+    }
+    rg -q "fn ${anchor}\\(" "$profile_source" || {
+        printf 'profile lemma has no production anchor: %s\n' "$anchor" >&2
+        exit 1
+    }
+    rg -q "\\| P$i \\|" "$worktree/rust-facts/driver/docs/control-qualification.md" || {
+        printf 'profile lemma has no qualification ledger row: P%s\n' "$i" >&2
+        exit 1
+    }
+    mapped_profile_properties+=("$property")
+    printf 'EXTRACTED_PROPERTY=%s ANCHOR=%s\n' "$property" "$anchor"
+done
+mapfile -t profile_properties < <(rg -o 'fn prop_p[0-1]_[[:alnum:]_]+\(' "$profile_source" | sed -E 's/^fn (prop_p[0-1]_[[:alnum:]_]+)\($/\1/' | sort -V)
+[[ ${#profile_properties[@]} -eq 2 ]] || { printf 'unmodeled or missing P0-P1 Rust property\n' >&2; exit 1; }
+for i in 0 1; do
+    [[ ${profile_properties[i]} == "${mapped_profile_properties[i]}" ]] || {
+        printf 'P%s reverse mapping mismatch\n' "$i" >&2
+        exit 1
+    }
+done
+
 "$worktree/rust-facts/wire/scripts/verify_control_formal.sh"
 "$worktree/rust-facts/driver/scripts/verify_control_driver_formal.sh"
 printf 'CONTROL_QUALIFICATION_PASS=1\n'

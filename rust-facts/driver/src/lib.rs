@@ -110,15 +110,25 @@ impl PinnedCompiler {
     };
 }
 
+/// The two admitted panic modes are fixed compiler-argument alternatives, not
+/// caller-provided flag strings. The selected mode is retained in the exact
+/// invocation argv and hence in the compilation-unit identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanicProfile {
+    DefaultUnwind,
+    ExplicitAbort,
+}
+
 /// The complete supported invocation grammar. No caller-controlled rustc
-/// flags, externs, path remaps, environment variables, or build scripts are
-/// accepted in this first capability.
+/// flag strings, external source units, path remaps, environment variables,
+/// or build scripts are accepted in this first capability.
 #[derive(Clone, Debug)]
 pub struct BuildSpec {
     pub source_path: PathBuf,
     pub compiler: PinnedCompiler,
     pub target: String,
     pub explicit_cfg: Vec<String>,
+    panic_profile: PanicProfile,
 }
 
 impl BuildSpec {
@@ -129,7 +139,19 @@ impl BuildSpec {
             compiler,
             target: PinnedCompiler::CURRENT.host.to_owned(),
             explicit_cfg: Vec::new(),
+            panic_profile: PanicProfile::DefaultUnwind,
         }
+    }
+
+    #[must_use]
+    pub fn one_file_with_panic(
+        source_path: PathBuf,
+        compiler: PinnedCompiler,
+        panic_profile: PanicProfile,
+    ) -> Self {
+        let mut spec = Self::one_file(source_path, compiler);
+        spec.panic_profile = panic_profile;
+        spec
     }
 
     fn validate(&self) -> Result<(), DriverError> {
@@ -279,10 +301,20 @@ impl SourceSnapshot {
 }
 
 /// Fail closed on constructs that may add a source unit or import data from
-/// outside the owned snapshot. rustc_lexer skips comments and treats strings
-/// as single tokens, avoiding substring-based false positives.
+/// outside the owned snapshot. A local `extern "C" fn` definition or function
+/// pointer type is admitted, but a foreign block and `extern crate` are not.
+/// The three-state recognizer ignores only lexer trivia and admits no other
+/// token between `extern`, the exact C ABI literal, and `fn`.
 fn reject_external_constructs(source: &str) -> Result<(), DriverError> {
+    #[derive(Clone, Copy)]
+    enum ExternState {
+        Idle,
+        NeedCAbi,
+        NeedFunction,
+    }
+
     let mut offset = 0usize;
+    let mut extern_state = ExternState::Idle;
     for token in rustc_lexer::tokenize(source, FrontmatterAllowed::Yes) {
         let end = offset
             .checked_add(token.len as usize)
@@ -293,16 +325,38 @@ fn reject_external_constructs(source: &str) -> Result<(), DriverError> {
         if matches!(token.kind, TokenKind::Frontmatter { .. }) {
             return Err(DriverError::UnsupportedSourceConstruct);
         }
+        offset = end;
+        if matches!(
+            token.kind,
+            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
+        ) {
+            continue;
+        }
         let identifier = if token.kind == TokenKind::RawIdent {
             part.strip_prefix("r#").unwrap_or(part)
         } else {
             part
         };
+        extern_state = match extern_state {
+            ExternState::Idle => {
+                if token.kind == TokenKind::Ident && identifier == "extern" {
+                    ExternState::NeedCAbi
+                } else {
+                    ExternState::Idle
+                }
+            }
+            ExternState::NeedCAbi if part == "\"C\"" => ExternState::NeedFunction,
+            ExternState::NeedFunction if token.kind == TokenKind::Ident && identifier == "fn" => {
+                ExternState::Idle
+            }
+            ExternState::NeedCAbi | ExternState::NeedFunction => {
+                return Err(DriverError::UnsupportedSourceConstruct);
+            }
+        };
         if matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent)
             && matches!(
                 identifier,
                 "mod"
-                    | "extern"
                     | "include"
                     | "include_str"
                     | "include_bytes"
@@ -317,7 +371,9 @@ fn reject_external_constructs(source: &str) -> Result<(), DriverError> {
         {
             return Err(DriverError::UnsupportedSourceConstruct);
         }
-        offset = end;
+    }
+    if !matches!(extern_state, ExternState::Idle) {
+        return Err(DriverError::UnsupportedSourceConstruct);
     }
     Ok(())
 }
@@ -685,6 +741,38 @@ pub fn prepare_control(snapshot: SourceSnapshot) -> Result<StructuralOutcome, Dr
     prepare_facts(snapshot, true)
 }
 
+/// The closed compiler-argv grammar is shared by both producer modes. In
+/// particular the abort alternative cannot smuggle an arbitrary `-C` value.
+fn compiler_argv(
+    spec: &BuildSpec,
+    executable: &str,
+    source_path: &str,
+    metadata_arg: &str,
+) -> Vec<String> {
+    let mut argv = vec![
+        executable.to_owned(),
+        "--crate-name".into(),
+        "libcpg_probe".into(),
+        "--crate-type".into(),
+        "lib".into(),
+        "--edition".into(),
+        "2024".into(),
+        "--sysroot".into(),
+        PINNED_SYSROOT.into(),
+        "--target".into(),
+        spec.target.clone(),
+    ];
+    if spec.panic_profile == PanicProfile::ExplicitAbort {
+        argv.extend(["-C".into(), "panic=abort".into()]);
+    }
+    argv.extend([
+        "--emit".into(),
+        metadata_arg.to_owned(),
+        source_path.to_owned(),
+    ]);
+    argv
+}
+
 fn prepare_facts(
     snapshot: SourceSnapshot,
     scan_control: bool,
@@ -735,22 +823,7 @@ fn prepare_internal(
         "metadata={}",
         metadata_path.to_str().ok_or(DriverError::UnsupportedMode)?
     );
-    let argv = vec![
-        executable.to_owned(),
-        "--crate-name".into(),
-        "libcpg_probe".into(),
-        "--crate-type".into(),
-        "lib".into(),
-        "--edition".into(),
-        "2024".into(),
-        "--sysroot".into(),
-        PINNED_SYSROOT.into(),
-        "--target".into(),
-        snapshot.spec.target.clone(),
-        "--emit".into(),
-        metadata_arg,
-        path.to_owned(),
-    ];
+    let argv = compiler_argv(&snapshot.spec, executable, path, &metadata_arg);
     let root_reads = Arc::new(AtomicUsize::new(0));
     let denied_reads = Arc::new(AtomicUsize::new(0));
     let mut callbacks = SourceCallbacks {
@@ -876,6 +949,66 @@ pub fn complete_first_site(observations: FirstSiteObservations) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn prop_p0_panic_profile_fixed_argv_is_distinct(
+            executable in "[a-zA-Z0-9/_]{1,32}",
+            source in "[a-zA-Z0-9/_]{1,32}",
+            metadata in "[a-zA-Z0-9/=_]{1,32}",
+        ) {
+            let path = PathBuf::from("unit.rs");
+            let unwind = BuildSpec::one_file(path.clone(), PinnedCompiler::CURRENT);
+            let abort = BuildSpec::one_file_with_panic(
+                path, PinnedCompiler::CURRENT, PanicProfile::ExplicitAbort,
+            );
+            let default_argv = compiler_argv(&unwind, &executable, &source, &metadata);
+            let abort_argv = compiler_argv(&abort, &executable, &source, &metadata);
+            let mut expected = default_argv.clone();
+            expected.splice(11..11, ["-C".to_owned(), "panic=abort".to_owned()]);
+            prop_assert_eq!(abort_argv.as_slice(), expected.as_slice());
+            prop_assert_ne!(default_argv.as_slice(), abort_argv.as_slice());
+        }
+
+        #[test]
+        fn prop_p1_extern_lexer_admits_only_local_c_abi_function_pair(
+            first in 0_usize..3,
+            second in 0_usize..4,
+            trivia in 0_usize..3,
+        ) {
+            let first_tokens = ["\"C\"", "\"Rust\"", "crate"];
+            let second_tokens = ["fn", "{", "crate", "unsafe"];
+            let separators = [" ", "\n", "/* admitted trivia */"];
+            let separator = separators[trivia];
+            let source = format!(
+                "pub extern{separator}{}{separator}{} local() {{}}\n",
+                first_tokens[first], second_tokens[second],
+            );
+            prop_assert_eq!(
+                reject_external_constructs(&source).is_ok(),
+                first == 0 && second == 0,
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_declarations_and_extern_crates_remain_outside_owned_source() {
+        for source in [
+            "extern \"C\" { fn host(); }",
+            "extern crate std;",
+            "pub extern \"Rust\" fn local() {}",
+        ] {
+            assert_eq!(
+                reject_external_constructs(source),
+                Err(DriverError::UnsupportedSourceConstruct)
+            );
+        }
+        assert_eq!(
+            reject_external_constructs("pub extern \"C\" fn local() {}"),
+            Ok(())
+        );
+    }
 
     #[test]
     fn pinned_file_hash_uses_bounded_heap_scratch_on_64k_stack() {

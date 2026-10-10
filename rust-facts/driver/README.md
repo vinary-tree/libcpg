@@ -4,7 +4,26 @@ These nested crates provide the first libcpg Rust-fact producer. T3a2 prepares *
 
 T4a2 adds an isolated, additive [Built-MIR control v2 producer](docs/control-driver.md) over the same pinned compiler invocation. It retains v1 behavior and uses separate `prepare_control`, `--publish-control`, `.control.complete`, and `verify_control_published` entrypoints. The control document defines the exact row, source-span, publication, formal, test, and unsupported-profile boundaries; it must not be read as a claim that the v2 source leaf has already passed an independent review or been merged into the protected branch.
 
-T4a3's [adversarial control-qualification ledger](docs/control-qualification.md) maps the D0–D7 model invariants to generated properties and production anchors, adds an independent pinned-rustc observation oracle, and reuses the existing v2 wire golden corpus. Its isolated evidence does not by itself satisfy the separate independent-review or integration gates.
+T4a3's [adversarial control-qualification ledger](docs/control-qualification.md) maps D0–D7 and the closed-profile P0–P1 Rocq lemmas to generated properties and production anchors. Its independent pinned-rustc oracle checks typed control edges and exact source/expansion coordinates. The source profile additionally admits a *local* `extern "C" fn` and a typed explicit-abort compiler mode while continuing to reject foreign declarations and arbitrary flags. Its isolated evidence does not by itself satisfy the separate independent-review or integration gates.
+
+For an admitted one-file abort-mode analysis, select the typed profile before snapshot capture. The result is still a provisional control candidate or a typed Incomplete outcome, not a published receipt:
+
+```rust
+use libcpg_rust_fact_driver::{
+    BuildSpec, DriverError, PanicProfile, PinnedCompiler, SourceSnapshot,
+    StructuralOutcome, prepare_control,
+};
+use std::path::PathBuf;
+
+fn analyze_abort_mode(path: PathBuf) -> Result<StructuralOutcome, DriverError> {
+    let spec = BuildSpec::one_file_with_panic(
+        path,
+        PinnedCompiler::CURRENT,
+        PanicProfile::ExplicitAbort,
+    );
+    prepare_control(SourceSnapshot::capture(&spec)?)
+}
+```
 
 The development profile is host-specific and analysis-only. It is not a product runtime dependency. T3a1 independently verified the **bounded host-service controls and a fixed probe**, not arbitrary Cargo workloads. This task qualifies its own fixed driver, CLI, Clippy, and wire workloads in `scripts/qualify.sh`; it reuses the unchanged T3a1 controls without claiming that T3a1 admitted these new commands.
 
@@ -14,7 +33,7 @@ The development profile is host-specific and analysis-only. It is not a product 
 
 A **live path** is a mutable filesystem name. An **owned snapshot** is the bounded immutable `SourceSnapshot` captured once from that path. A **compiler read** is a `FileLoader::read_file` call served from the snapshot, never from the live path. A **local SourceFile** is a rustc `SourceMap` entry with the local crate number. Imported standard-library `SourceFile` metadata is not another direct source unit. A **prepared compilation** is a typed result issued only after full compilation succeeds and every admission check passes; it is not a fact table or publication receipt.
 
-The narrow first capability accepts a real `.rs` file of at most 4 MiB whose bytes are UTF-8, contain no byte-order mark, and use LF rather than CRLF. The `BuildSpec` fixes edition 2024, library crate type, the host target, an empty explicit-cfg vector, a pinned sysroot, and one metadata output in a private temporary directory. Callers cannot supply `--extern`, remap flags, arbitrary rustc flags, a build script, or an extra source path. Conservative lexical rejection covers modules, `include*`, environment-reading macros, `extern`, macro definitions, derive/proc-macro forms, and their raw-identifier spellings; comments and string literals are tokenized rather than substring-searched. The custom loader independently refuses every non-root text or binary read. The in-process compiler can still observe its host process environment; this stage makes no Complete-artifact claim from that environment. A later producer receipt must record or sanitize all environment relevant to its full unit identity. This intentionally excludes some otherwise legal one-file programs; a wider capability requires a new reviewed contract, not an accidental pass.
+The narrow first capability accepts a real `.rs` file of at most 4 MiB whose bytes are UTF-8, contain no byte-order mark, and use LF rather than CRLF. The `BuildSpec` fixes edition 2024, library crate type, the host target, an empty explicit-cfg vector, a pinned sysroot, and one metadata output in a private temporary directory. Callers cannot supply `--extern`, remap flags, arbitrary rustc flag strings, a build script, or an extra source path. Conservative lexical rejection covers modules, `include*`, environment-reading macros, foreign `extern` blocks and crates, macro definitions, derive/proc-macro forms, and their raw-identifier spellings; comments and string literals are tokenized rather than substring-searched. T4a3's closed extension recognizes only `extern "C" fn` for a local definition or function-pointer type and offers exactly two typed panic profiles: default unwind and `PanicProfile::ExplicitAbort`, whose sole extra arguments are `-C panic=abort`. The selected argv is retained in the existing unit identity. The custom loader independently refuses every non-root text or binary read. The in-process compiler can still observe its host process environment; this stage makes no Complete-artifact claim from that environment. A later producer receipt must record or sanitize all environment relevant to its full unit identity. This intentionally excludes some otherwise legal one-file programs; a wider capability requires a new reviewed contract, not an accidental pass.
 
 The mathematical admission condition is:
 
