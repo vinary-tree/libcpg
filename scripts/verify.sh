@@ -21,6 +21,8 @@ run_gate() {
 
 run_gate fmt cargo fmt --check
 run_gate test-default cargo test
+run_gate import-overlay-identity-formal bash ./scripts/verify-import-overlay-identity-formal.sh
+run_gate import-overlay-order-formal bash ./scripts/verify-import-overlay-order-formal.sh
 run_gate test-maximal cargo test --features 'full rholang metta'
 run_gate test-all-features cargo test --all-features
 run_gate test-examples cargo test --all-features --examples
