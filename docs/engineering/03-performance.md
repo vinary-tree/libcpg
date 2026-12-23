@@ -113,7 +113,7 @@ function scope.
 | Projection WL labels / clone classes | $`O(q(V\log V+E+\sum_v d(v)\log d(v)))`$ time, $`O(V+d_{max})`$ temporary space | Directed-degree seeds; sorted incident-label multisets; sorted raw-label ranks each round. Two call-local dense matrices and canonical/incident vectors retain capacity across rounds, removing repeated allocations without cache state or native recursion; clone grouping adds $`O(V\log V)`$ time and $`O(V)`$ space. |
 | Function clone detection | $`O(N+PF+W)`$ before VF2; exponential verifier worst case | $`N`$ is total function AST size, $`P\le100{,}000`$ size-qualified pairs, $`F`$ is compared bag vocabulary, and $`W`$ is bounded WL work. Type-4 PDGs have at most 300 vertices, VF2 stops after one match, and invocation count is explicit. |
 | Multi-file merge | $`O(N\log N+E\log E+R)`$ time, $`O(N+E)`$ temporary space | Sorts source identities, translates $`R`$ embedded references, and appends fresh nodes/edges plus CFG metadata. |
-| Import graph construction | conservative $`O(DN+ITA)`$ time | Scans $`D`$ namespace declarations, then matches $`I`$ imports of at most $`T`$ tokens against finite alias buckets totaling $`A`$ entries; exact matches append idempotent overlay edges. |
+| Import graph construction | source/alias analysis plus $`O(K\log K+\sum_{i=1}^{K}d_i^{+}(s_i))`$ overlay work | $`K`$ is the number of candidate overlay insertions; $`s_i`$ is candidate $`i`$'s source, and $`d_i^{+}(s_i)`$ is its outgoing degree just before the duplicate probe. This is a bound on the overlay phase, not a claim that alias/text analysis is constant-time or that every graph is subquadratic. |
 | IFDS/IDE summary solving | $`O(W + I\,S)`$ bounded domain evaluations | $`W`$ is scheduler work, $`I`$ the configured recursive-SCC round cap, and $`S`$ the cost of one domain summary; every unbounded dimension has an `IfdsCaps` ceiling. |
 | Effect summaries | $`O(W + I(F+E_c+E_d))`$ bounded work; $`O(D+B+E_d)`$ local heap state | Each domain evaluation scans a function scope of $`F`$ nodes, represented call edges $`E_c`$, and relevant DFG/AST evidence $`E_d`$; typed continuation machines retain logical depth $`D`$, maximum child frontier $`B`$, and terminal cache state on the heap, keep native call depth constant, and widen visibly on logical-depth/work/allocation exhaustion. The 100,000-level 256 KiB public regression gate completed in 1.43 s on the recorded development host. |
 | Taint and maybe-null summaries | $`O(W + I(N_f+E_f)D_f\log D_f)`$ bounded work | Each local relaxation propagates at most $`D_f`$ retained facts over typed nodes and admitted DFG edges; shared and domain-local caps qualify partial reports. |
@@ -149,6 +149,19 @@ its `max_matches` cap and strict-matching toggles matter for untrusted input
 ([`security/01`](../security/01-input-and-resource-hardening.md)). The live DFG
 sweep is structural rather than a CFG fixed point: ordinary regions are visited
 once, loop bodies twice, and a path set cuts malformed AST cycles.
+
+The import overlay's duplicate probe is local to a source adjacency row.
+`CodePropertyGraph::native_edges_between` delegates to pinned petgraph 0.7.1
+`Graph::edges_connecting`, whose directed iterator filters the outgoing row of
+the source. Each probe therefore inspects at most its then-current outgoing
+degree, uses constant native call depth and iterator state, and cannot trigger
+`CodePropertyGraph`'s whole-graph CSR projection construction. The candidate
+sets are ordered and require at most logarithmic comparisons per insertion;
+the formula above excludes the cost of comparing variable-length labels and
+the separate source/alias selection phase. A high-degree hub can
+still make the sum of local degrees quadratic in the number of candidates.
+This change removes a rebuild-per-edge mechanism; it is not a universal
+linear-time guarantee.
 
 ## Benchmark coverage and remaining gaps
 
