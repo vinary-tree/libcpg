@@ -1,0 +1,43 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam rectangle {
+  BorderColor #334155
+  FontColor #0F172A
+  RoundCorner 12
+}
+left to right direction
+
+rectangle "Owned source snapshot\nfixed source authority" as Source #DBEAFE
+rectangle "One pinned rustc invocation\nBuilt-MIR callback" as Compiler #EDE9FE
+rectangle "Existing first-site scan\nCopy / Move rows" as Site #DCFCE7
+rectangle "Optional v2 control scan\nflat rows and closed ledgers" as Control #DDD6FE
+rectangle "Full compiler exit\nand identity check" as Exit #FEF3C7
+rectangle "Canonical v1 candidate\nnot published" as V1 #BBF7D0
+rectangle "Canonical v2 candidate\nnot published" as V2 #C4B5FD
+rectangle "Supervisor\nsource, worker, cap, cancellation" as Supervisor #BFDBFE
+rectangle "v1 receipt\n.complete" as Pub1 #86EFAC
+rectangle "v2 receipt\n.control.complete" as Pub2 #A5B4FC
+rectangle "Typed incomplete / error\nno Complete claim" as Fail #FEE2E2
+
+Source --> Compiler : owned loader
+Compiler --> Site : every admitted body
+Compiler --> Control : v2 mode only
+Site --> Exit : provisional rows
+Control --> Exit : provisional rows
+Exit --> V1 : v1 success and closure
+Exit --> V2 : v2 success and closure
+Exit --> Fail : failure or gap
+V1 --> Supervisor : --worker
+V2 --> Supervisor : --worker-control
+Supervisor --> Pub1 : v1 canonical recheck
+Supervisor --> Pub2 : v2 canonical recheck
+Supervisor --> Fail : rejection before rename
+
+note bottom of Supervisor #EFF6FF
+Atomic no-replace rename is the visibility point.
+Directory sync is required for Complete; otherwise DurabilityUnknown.
+end note
+@enduml

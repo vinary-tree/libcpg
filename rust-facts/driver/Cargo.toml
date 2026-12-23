@@ -1,0 +1,18 @@
+[package]
+name = "libcpg-rust-fact-driver"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Pinned one-file rustc invocation and source authority for libcpg"
+
+[workspace]
+
+[dependencies]
+libc = "=0.2.189"
+libcpg-rust-fact-wire = { path = "../wire" }
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
+
+[dev-dependencies]
+proptest = "=1.11.0"

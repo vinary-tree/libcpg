@@ -1,0 +1,61 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam sequence {
+  ArrowColor #334155
+  LifeLineBorderColor #64748B
+  LifeLineBackgroundColor #F8FAFC
+  ParticipantBorderColor #334155
+  ParticipantFontColor #0F172A
+}
+title Zero-eligible Rust-fact terminal publication
+
+actor "Operator" as O #E0F2FE
+participant "Fixed CLI" as C #DBEAFE
+participant "Supervisor\n(profile + snapshot)" as S #DCFCE7
+participant "Pinned rustc\nworker" as W #FEF3C7
+participant "Shared wire\ncodec" as V #EDE9FE
+database "Private output\ndirectory" as D #FCE7F3
+
+O -> C: --publish SOURCE.rs PRIVATE_DIR
+C -> S: fixed service profile, source and output admission
+S -> D: lock; bounded stale-stage cleanup
+S -> S: capture owned source; hash fixed worker
+S -> W: spawn fixed binary in new process group
+W -> W: owned-loader compilation + Built-MIR inventory
+W --> S: bounded provisional frame + full exit status
+alt compiler failed, timeout, cancellation, signal, cap or malformed frame #FEE2E2
+  S -> W: kill process group and reap, if still running
+  S --> C: typed Incomplete; no Complete name
+else full compile succeeded and child reaped #DCFCE7
+  S -> V: decode against owned source; canonical re-encode
+  V --> S: exactly one source, zero SITE rows, canonical bytes
+  S -> D: write receipt to private stage; fsync stage
+  alt any gate fails before commit #FEE2E2
+    S -> D: discard stage
+    S --> C: typed Incomplete
+  else all seven publication gates hold #DCFCE7
+    S -> S: reserve commit by atomic CAS
+    note right of S #E0F2FE
+      Accepted cancellation ends here.
+      This is not filesystem visibility.
+    end note
+    S -> D: renameat2(RENAME_NOREPLACE)
+    alt new final name created #DCFCE7
+      note right of D #E0F2FE
+        The atomic rename is the only
+        fresh-name visibility point.
+      end note
+      S -> D: fsync directory
+      S --> C: Complete or DurabilityUnknown
+    else exact final bytes already exist #E0F2FE
+      S -> D: compare exact receipt bytes; fsync directory anew
+      S --> C: Complete or DurabilityUnknown
+    else same name, different bytes #FEE2E2
+      S --> C: typed Collision; existing final unchanged
+    end
+  end
+end
+C --> O: terminal outcome and verified artifact path, if any
+@enduml

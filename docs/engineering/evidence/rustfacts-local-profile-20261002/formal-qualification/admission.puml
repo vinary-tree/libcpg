@@ -1,0 +1,37 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam ArrowColor #32465A
+skinparam state {
+  FontColor #12243A
+  BorderColor #32465A
+}
+
+state "Ready\nfixed one-file profile" as Ready #DCEBFF
+state "Identity checked\ncompiler, source, commit" as Identity #DCEBFF
+state "Reserve checked\ncurrent host snapshot" as Reserve #DCEBFF
+state "Executed\nbounded user service" as Executed #FFF1C7
+state "Admitted\npositive development probe only" as Admitted #CDEFD8
+state "Rejected\nnon-authoritative observations" as Rejected #F9D2D2
+
+[*] --> Ready
+Ready --> Identity : pinned host and bytes match
+Ready --> Rejected : identity mismatch
+Identity --> Reserve : 32 GiB / 20 GiB / 8 GiB available
+Identity --> Rejected : any reserve fails
+Reserve --> Executed : fixed argv under service limits
+Executed --> Admitted : rustc + capture succeed; no overflow,\nno cancellation or child; complete archive
+Executed --> Rejected : any terminal gate fails
+Admitted --> [*]
+Rejected --> [*]
+
+note right of Reserve
+  A reserve is a measurement,
+  not an atomic reservation.
+end note
+note right of Admitted
+  Does not authorize product execution,
+  arbitrary Rust input, or rustc stack claims.
+end note
+@enduml

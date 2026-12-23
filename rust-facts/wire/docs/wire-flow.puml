@@ -1,0 +1,25 @@
+@startuml
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor #EAF4FF
+  BorderColor #28649A
+  FontColor #15324A
+  DiamondBackgroundColor #FFF2D5
+  DiamondBorderColor #A66B13
+}
+start
+:Caller supplies flat rows and exact trusted source bytes;
+:Check explicit caps and one-source profile;
+:Canonicalize numeric IDs and frame order iteratively;
+:Bind source, unit, and payload digests;
+:Emit complete wire artifact;
+:Decoder bounds and scans frames;
+:Validate rows, ledger, source bytes, and canonical re-encoding;
+if (Separate accepted producer receipt?) then (yes)
+  #DDF4E0:Downstream consumer may evaluate authenticated evidence;
+else (no)
+  #FFE6E3:Only integrity-checked, unauthenticated data;
+endif
+stop
+@enduml

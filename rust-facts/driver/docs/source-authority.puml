@@ -1,0 +1,43 @@
+@startuml
+skinparam backgroundColor #FCFCFF
+skinparam rectangle {
+  RoundCorner 12
+  BorderColor #2F3F63
+  FontColor #17233E
+}
+skinparam ArrowColor #34456D
+skinparam Shadowing false
+title One-file source authority and prepared-context boundary
+
+rectangle "Caller BuildSpec\nfixed target, cfg and source path" as spec #E7ECFF
+rectangle "Capture once\nUTF-8/LF/no-BOM, <= 4 MiB\nimmutable owned snapshot + SHA-256" as snap #DCEFEA
+rectangle "Pinned compiler identity\nlinked build + executable/DSO SHA-256 + -vV" as id #FFF0CC
+rectangle "Owned FileLoader\nroot -> snapshot; all other reads denied" as loader #DCEFEA
+rectangle "rustc_driver\nafter_expansion; full compilation" as rustc #E7ECFF
+rectangle "Local SourceMap check\nexact path + byte text + length\nimported std metadata excluded" as map #DCEFEA
+rectangle "Formal admission gate\nall observations required" as gate #FFF0CC
+rectangle "PreparedCompilation\nargv, target, cfg, digest, coordinates\nNO facts or Complete artifact" as result #DCEFEA
+rectangle "Typed failure\nno authority upgrade" as failure #FBE0E0
+
+spec --> snap
+snap --> id
+id --> loader
+loader --> rustc
+rustc --> map
+map --> gate
+gate --> result : admitted
+snap ..> failure : rejected
+id ..> failure : rejected
+loader ..> failure : external input
+rustc ..> failure : failed compile
+map ..> failure : mismatch
+gate ..> failure : missing observation
+
+legend bottom
+  |= Color |= Meaning |
+  |<#DCEFEA>| owned / admitted authority |
+  |<#E7ECFF>| invocation / compiler work |
+  |<#FFF0CC>| independent gate |
+  |<#FBE0E0>| fail-closed outcome |
+endlegend
+@enduml
