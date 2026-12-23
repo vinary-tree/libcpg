@@ -33,6 +33,12 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
+mod join;
+
+pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
+
+#[cfg(test)]
+mod join_tests;
 #[cfg(test)]
 mod tests;
 

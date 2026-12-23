@@ -57,6 +57,14 @@ bounds (I3); and a carrier requires an accepted receipt, which binds it to
 the caller's source bytes (I4). `scripts/verify-rust-facts-formal.sh` checks
 each invariant against its same-named property test in `src/rustfacts/tests.rs`.
 
+[`RustFactsSiteJoin.v`](rocq/RustFactsSiteJoin.v) models the join of compiler
+site facts to graph operand nodes. A fact and a node are matched only when
+they carry the same byte range and that range occurs exactly once on each
+side. The model proves the match is a partial one-to-one map (J1, J2), does
+not depend on row or node order (J3), can only lose pairs when a colliding
+row or node is added (J4), pairs only members with the exact same key (J0),
+and is empty when the facts describe another source text (J5).
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The
