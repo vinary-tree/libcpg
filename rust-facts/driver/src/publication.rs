@@ -6,6 +6,9 @@ use super::{
     BuildSpec, DriverError, PinnedCompiler, SourceSnapshot, prepare_control, prepare_structural,
 };
 use crate::{IncompleteReason, StructuralOutcome};
+use libcpg_rust_fact_wire::receipt::{
+    Profile as ReceiptProfile, ReceiptError, check_receipt, encode_receipt, published_file_name,
+};
 use libcpg_rust_fact_wire::{Limits, TrustedSource, decode, encode};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
@@ -24,6 +27,9 @@ use std::time::{Duration, Instant};
 const MAX_WIRE: usize = 4 * 1024 * 1024;
 const WORKER_HEADER: usize = 5;
 const RECEIPT_HEADER: usize = 144;
+// The magic is owned by the wire crate; this copy is kept for the test that
+// checks worker frames never begin with it.
+#[cfg(test)]
 const RECEIPT_MAGIC: &[u8; 8] = b"LCPGRP1\0";
 const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 const STAGE_PREFIX: &str = ".libcpg-rf-stage-";
@@ -41,6 +47,13 @@ impl WireProfile {
         match self {
             Self::FirstSite => FINAL_SUFFIX,
             Self::Control => CONTROL_FINAL_SUFFIX,
+        }
+    }
+
+    fn receipt_profile(self) -> ReceiptProfile {
+        match self {
+            Self::FirstSite => ReceiptProfile::FirstSite,
+            Self::Control => ReceiptProfile::Control,
         }
     }
 
@@ -739,23 +752,13 @@ fn record(
     source: &[u8],
     worker_digest: [u8; 32],
 ) -> Result<Vec<u8>, PublicationReason> {
-    if wire.len() < 96 || wire.len() > MAX_WIRE {
-        return Err(PublicationReason::WireInvalid);
-    }
-    let unit_identity: [u8; 32] = wire[64..96].try_into().unwrap();
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(RECEIPT_HEADER + wire.len())
-        .map_err(|_| PublicationReason::OutputLimit)?;
-    result.extend_from_slice(RECEIPT_MAGIC);
-    result.extend_from_slice(&1_u16.to_le_bytes());
-    result.extend_from_slice(&(RECEIPT_HEADER as u16).to_le_bytes());
-    result.extend_from_slice(&(wire.len() as u32).to_le_bytes());
-    result.extend_from_slice(&worker_digest);
-    result.extend_from_slice(&sha256(source));
-    result.extend_from_slice(&sha256(wire));
-    result.extend_from_slice(&unit_identity);
-    result.extend_from_slice(wire);
+    // The byte layout has one owner: the compiler-free wire crate, which
+    // consumers also use to check the receipt.
+    let result =
+        encode_receipt(wire, source, worker_digest, MAX_WIRE).map_err(|error| match error {
+            ReceiptError::Allocation => PublicationReason::OutputLimit,
+            _ => PublicationReason::WireInvalid,
+        })?;
     debug_assert_eq!(result.len(), RECEIPT_HEADER + wire.len());
     Ok(result)
 }
@@ -857,26 +860,16 @@ fn verify_for_profile(
         .take((RECEIPT_HEADER + MAX_WIRE + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| PublicationReason::WireInvalid)?;
-    if bytes.len() != metadata.len() as usize
-        || bytes.get(..8) != Some(RECEIPT_MAGIC.as_slice())
-        || bytes.get(8..10) != Some(&1_u16.to_le_bytes())
-        || bytes.get(10..12) != Some(&(RECEIPT_HEADER as u16).to_le_bytes())
-    {
+    if bytes.len() != metadata.len() as usize {
         return Err(PublicationReason::WireInvalid);
     }
-    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    if length != bytes.len() - RECEIPT_HEADER {
-        return Err(PublicationReason::WireInvalid);
-    }
-    let wire = &bytes[RECEIPT_HEADER..];
-    let wire_sha256 = sha256(wire);
-    let unit_identity: [u8; 32] = wire[64..96].try_into().unwrap();
-    if bytes[16..48] != expected_worker_sha256
-        || bytes[48..80] != sha256(&trusted.bytes)
-        || bytes[80..112] != wire_sha256
-        || bytes[112..144] != unit_identity
-        || path.file_name().and_then(|name| name.to_str())
-            != Some(format!("{}{}", hex_digest(&unit_identity), profile.suffix()).as_str())
+    // Shared byte-level receipt check (formal/rocq/RustFactsReceipt.v).
+    let receipt = check_receipt(&bytes, &trusted.bytes, expected_worker_sha256, MAX_WIRE)
+        .map_err(|_| PublicationReason::WireInvalid)?;
+    let (wire, wire_sha256, unit_identity) =
+        (receipt.wire, receipt.wire_sha256, receipt.unit_identity);
+    if path.file_name().and_then(|name| name.to_str())
+        != Some(published_file_name(&unit_identity, profile.receipt_profile()).as_str())
     {
         return Err(PublicationReason::WireInvalid);
     }

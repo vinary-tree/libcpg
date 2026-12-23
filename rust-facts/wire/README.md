@@ -81,6 +81,10 @@ fn inspect(bytes: &[u8], source_bytes: Vec<u8>) -> Result<usize, Box<dyn std::er
 
 The independent test builder constructs a complete synthetic artifact field by field, without calling `encode`, and pins its whole-file SHA-256 to `a1d939d88f06cbcc90935a410969c15b4c2837d480be42f7814fba89fbd2721c`. The independently specified 52-byte SITE frame from pgmcp T2 note 15038 hashes to `bb1c151bc23f6e7a6c857698781ea0d3b60ded30319ab0e5b98c97d42c97ab3b`. Tests additionally cover canonical permutation, numeric sorting, optional-minor compatibility, unknown required extensions, duplicate/conflicting sites, dangling references, forged source, invalid spans, ledger failure, malformed/truncated frames, changed compilation inputs, explicit caps, and shallow-stack teardown.
 
+## Producer receipt
+
+A published file is a fixed 144-byte producer receipt followed by the wire bytes. The receipt binds the wire bytes to the driver executable that produced them, to the exact source bytes, and to the unit identity in the wire header. `receipt::check_receipt` checks it at the byte level without any compiler dependency, so a consumer can read a published file with this crate alone. The layout, acceptance rule, trust boundary and verification are specified in [docs/receipt.md](docs/receipt.md).
+
 ## Relationship to the compiler
 
 The first producer uses the exact pinned nightly documented in the libcpg feasibility report and pgmcp T1a, not arbitrary current rustc internals. The [Rust Compiler Guide on MIR passes](https://rustc-dev-guide.rust-lang.org/mir/passes.html) explains why MIR phase matters; this codec encodes Built phase only. A later source-compatible change must carry new capability and regression evidence. Incompatible required additions or a changed meaning of an existing field require a new major version, not an optimistic minor-version parse.

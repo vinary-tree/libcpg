@@ -7,6 +7,7 @@
 
 pub mod control;
 mod model;
+pub mod receipt;
 pub use model::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource,
 };

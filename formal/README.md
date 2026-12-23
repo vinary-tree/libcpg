@@ -39,6 +39,15 @@ verify the Rust program or its machine-resource bounds.
 
 The narrow Rust-fact producer extends the earlier zero-eligible structural
 gate with a compiler-backed, projection-free direct-local SITE relation.
+[`RustFactsReceipt.v`](rocq/RustFactsReceipt.v) models the 144-byte producer
+receipt that precedes a published fact artifact. It proves, for an arbitrary
+digest function, that the executable check accepts exactly the valid receipts
+(R0), that an encoded receipt is accepted (R1), that acceptance binds the
+worker, source, wire and unit fields (R2), and that any failed field or
+out-of-bound wire length is refused (R3, R4). Each invariant names its Rust
+property test; `rust-facts/wire/scripts/verify_receipt_formal.sh` checks the
+mapping and runs `coqc` and `coqchk`.
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

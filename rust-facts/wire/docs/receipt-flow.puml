@@ -1,0 +1,56 @@
+@startuml
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor #EAF4FF
+  BorderColor #28649A
+  FontColor #15324A
+  DiamondBackgroundColor #FFF2D5
+  DiamondBorderColor #A66B13
+}
+title Receipt check: from published file bytes to wire bytes a consumer may decode
+start
+:Caller supplies file bytes, its own source bytes,
+the worker digest it expects, and a wire-length bound;
+if (at least 144 + 96 bytes?) then (no)
+  #FFE6E3:Truncated;
+  stop
+else (yes)
+endif
+if (wire length within the bound?) then (no)
+  #FFE6E3:WireLength;
+  stop
+else (yes)
+endif
+if (magic, version, header length,
+declared wire length all exact?) then (no)
+  #FFE6E3:Magic / Version / HeaderLength /
+DeclaredWireLength;
+  stop
+else (yes)
+endif
+if (worker digest = expected?) then (no)
+  #FFE6E3:Worker;
+  stop
+else (yes)
+endif
+if (source digest = SHA-256 of caller's source?) then (no)
+  #FFE6E3:Source;
+  stop
+else (yes)
+endif
+if (wire digest = SHA-256 of wire bytes?) then (no)
+  #FFE6E3:WireDigest;
+  stop
+else (yes)
+endif
+if (unit identity = wire header bytes 64..96?) then (no)
+  #FFE6E3:UnitIdentity;
+  stop
+else (yes)
+endif
+#DDF4E0:Receipt: four bound digests and the wire bytes;
+#EAF4FF:Caller decodes the wire bytes canonically
+against the same source bytes;
+stop
+@enduml
