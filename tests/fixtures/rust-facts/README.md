@@ -14,3 +14,8 @@ To regenerate, build `rust-facts/driver-cli` on the pinned toolchain, copy
 `copy_move.rs` to the path above, run the executable with
 `--publish SOURCE.rs PRIVATE_OUTPUT_DIR` under the service profile described in
 `rust-facts/driver/README.md`, and record the SHA-256 of the executable.
+
+`control_flow.control.complete` is the control-profile fact file for
+`control_flow.rs`, published by the same driver executable with
+`--publish-control`. Its recorded label is
+`/var/tmp/libcpg-rf-receipt/fixture/control_flow.rs`.

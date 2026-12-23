@@ -19,6 +19,7 @@ models=(
     "RustFactsIngest|I|5|8|src/rustfacts/tests.rs|src/rustfacts/mod.rs"
     "RustFactsSiteJoin|J|6|9|src/rustfacts/join_tests.rs|src/rustfacts/join.rs"
     "RustFactsPcgRefinement|P|6|9|src/rustfacts/refine_tests.rs|src/rustfacts/refine.rs"
+    "RustFactsControlSummary|K|6|9|src/rustfacts/control_tests.rs|src/rustfacts/control.rs"
 )
 
 mkdir -p target/verification

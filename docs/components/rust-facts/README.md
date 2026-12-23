@@ -128,6 +128,57 @@ for. `RefinedPcg` does not expose its inner graph, so it cannot be passed to
 `materialize_place_capability_overlay`: a refinement holds for one build and
 must not be written into the graph, where it would outlive that build.
 
+## Control-flow facts
+
+The driver's second profile records the compiler's control-flow graph for
+each function body: its **basic blocks** (straight-line runs of statements)
+and each block's **terminator** (how the block ends: a call, a branch, a
+return, an assertion). For each terminator it records what a panic does there
+(the **unwind action**) and, for a call, how the callee is named (the **call
+class**). A **cleanup block** is one reached only while unwinding.
+
+These facts answer questions syntax cannot. In
+
+```rust
+fn helper(value: u32) -> u32 {
+    value + 1
+}
+```
+
+there is no call, yet the compiler inserts an overflow assertion that can
+panic and unwind. Whether it does depends on the build.
+
+The same three steps apply:
+
+| Step | Function | Result |
+|---|---|---|
+| Ingest | `ingest_published_control` | `RustControlFacts`: per body, its root byte range, block counts and typed terminators; refused like `ingest_published` |
+| Join | `join_bodies` | `BodyJoin`: a compiler body is paired with the graph's function node when both have exactly the same byte range and that range occurs once on each side |
+| Summarize | `control_summary` | `FunctionControlSummary` for a matched function, tagged with the `FactUnit`; `None` for an unmatched one |
+
+A body's range is the span of its root scope, used only when the compiler
+reports it as an exact span in the local source file. On the committed
+fixture all three bodies have exactly the byte range of their function node.
+
+`summarize_terminators` counts, for one body with terminators `$`T`$`:
+
+```math
+\begin{aligned}
+\mathrm{cleanup} &= |\{t \in T : \mathrm{unwind}(t) = \mathrm{Cleanup}\}| \\
+\mathrm{escaping} &= |\{t \in T : \mathrm{unwind}(t) = \mathrm{Continue} \;\vee\; \mathrm{kind}(t) = \mathrm{UnwindResume}\}| \\
+\mathrm{may\_unwind} &\iff \mathrm{cleanup} + \mathrm{escaping} > 0
+\end{aligned}
+```
+
+and the number of calls in each class (declared, indirect, unknown, not a
+call), which add up to `$`|T|`$`. "Cannot unwind" is therefore a claim about
+every terminator of the matched body in this build, and a function with no
+matched body gets no summary instead of a default.
+
+On the fixture the summaries are: `helper` has no call and can unwind;
+`branchy` has one declared call and twelve blocks; `calls_through` has one
+indirect call.
+
 ## Use
 
 The calls below are the ones `examples/rust_facts_refine.rs` makes; that
@@ -214,6 +265,7 @@ written statement of the invariant.
 | [`RustFactsIngest.v`](../../../formal/rocq/RustFactsIngest.v) | I0–I4: facts exist only when every gate holds, and are bound to the caller's source | `src/rustfacts/tests.rs` |
 | [`RustFactsSiteJoin.v`](../../../formal/rocq/RustFactsSiteJoin.v) | J0–J5: partial one-to-one map, order independence, collisions only remove matches, other source matches nothing | `src/rustfacts/join_tests.rs` |
 | [`RustFactsPcgRefinement.v`](../../../formal/rocq/RustFactsPcgRefinement.v) | P0–P5: only removals, each removal justified by a Copy fact, identity without Copy facts, surviving moves keep their issue, borrows untouched | `src/rustfacts/refine_tests.rs` |
+| [`RustFactsControlSummary.v`](../../../formal/rocq/RustFactsControlSummary.v) | K0–K5: exact counts, the no-unwind claim is sound and complete, call classes partition the terminators, order independence, no summary for an unmatched function | `src/rustfacts/control_tests.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
 (`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check

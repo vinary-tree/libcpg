@@ -33,16 +33,24 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
+mod control;
 mod join;
 mod refine;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
+pub use control::{
+    control_summary, ingest_published_control, join_bodies, summarize_terminators, BodyControl,
+    BodyJoin, CallClass, ControlIngestPolicy, ControlWireLimits, FunctionControlSummary,
+    RustControlFacts, TerminatorFact, TerminatorSummary, UnwindAction,
+};
 pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
     AppliedCopyFact, RefinedBorrowReport, RefinedPcg,
 };
 
+#[cfg(test)]
+mod control_tests;
 #[cfg(test)]
 mod join_tests;
 #[cfg(test)]
@@ -171,6 +179,10 @@ pub enum RustFactError {
         /// The reason.
         refusal: SiteRefusal,
     },
+    /// A control row carries a code outside the pinned registry or names an
+    /// undeclared body.
+    #[error("a control row is outside the pinned registry")]
+    ControlRow,
     /// A buffer for the facts could not be allocated.
     #[error("allocation failed while ingesting facts")]
     Allocation,

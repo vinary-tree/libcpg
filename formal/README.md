@@ -73,6 +73,15 @@ move keeps its issue, so a qualified finding stays qualified (P3); borrow
 relations are never removed (P4); and an issue is removed only together with
 the last move it concerns (P5).
 
+[`RustFactsControlSummary.v`](rocq/RustFactsControlSummary.v) models the
+per-function summary of compiler control facts. Each count equals the number
+of terminators with the property (K0); a "cannot unwind" summary implies no
+terminator enters cleanup or lets an unwind leave the body (K1) and any such
+terminator is reported (K2); the four call-class counts add up to the number
+of terminators (K3); the summary ignores terminator order (K4); and a function
+with no matched body has no summary (K5). The body join reuses the
+unique-key rule proved in `RustFactsSiteJoin.v`.
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The
