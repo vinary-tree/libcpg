@@ -191,9 +191,12 @@ pub enum PublicationOutcome {
     DurabilityUnknown(PublishedArtifact),
 }
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
-}
+// Disabled: the receipt digests are now computed by the wire crate's
+// `receipt` module, which owns the receipt layout, so this helper has no
+// caller left in the driver.
+// fn sha256(bytes: &[u8]) -> [u8; 32] {
+//     Sha256::digest(bytes).into()
+// }
 
 fn hash_file(path: &Path, cap: u64) -> Result<[u8; 32], PublicationReason> {
     let mut file = File::open(path).map_err(|_| PublicationReason::UnsupportedProfile)?;

@@ -1,0 +1,16 @@
+# Rust compiler-fact fixtures
+
+`copy_move.complete` is a fact file published by the pinned driver
+(`rust-facts/driver-cli`, toolchain `nightly-2026-09-03`) for `copy_move.rs`.
+`worker.sha256` is the SHA-256 of the driver executable that published it; the
+receipt inside the fact file names the same digest.
+
+The driver records the canonical absolute path of the file it compiled as the
+source label. For this fixture the label is
+`/var/tmp/libcpg-rf-receipt/fixture/copy_move.rs`, and tests pass that label
+when they ingest the file.
+
+To regenerate, build `rust-facts/driver-cli` on the pinned toolchain, copy
+`copy_move.rs` to the path above, run the executable with
+`--publish SOURCE.rs PRIVATE_OUTPUT_DIR` under the service profile described in
+`rust-facts/driver/README.md`, and record the SHA-256 of the executable.

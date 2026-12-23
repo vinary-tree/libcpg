@@ -48,6 +48,15 @@ out-of-bound wire length is refused (R3, R4). Each invariant names its Rust
 property test; `rust-facts/wire/scripts/verify_receipt_formal.sh` checks the
 mapping and runs `coqc` and `coqchk`.
 
+[`RustFactsIngest.v`](rocq/RustFactsIngest.v) models how libcpg admits a
+published fact file. A carrier of facts exists exactly when the receipt was
+accepted, the wire rows decoded, and every row is a Copy or Move at a
+non-empty range inside the source (I0); any failed gate yields no carrier
+(I1); the carrier holds exactly the decoded rows (I2), each typed and in
+bounds (I3); and a carrier requires an accepted receipt, which binds it to
+the caller's source bytes (I4). `scripts/verify-rust-facts-formal.sh` checks
+each invariant against its same-named property test in `src/rustfacts/tests.rs`.
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

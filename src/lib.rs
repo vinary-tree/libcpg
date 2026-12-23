@@ -152,6 +152,9 @@ pub mod algorithms;
 #[cfg(feature = "design-patterns")]
 pub mod patterns;
 
+#[cfg(feature = "rust-facts")]
+pub mod rustfacts;
+
 /// Shared proptest strategies and helpers for the crate's own tests.
 #[cfg(test)]
 pub(crate) mod testutil;

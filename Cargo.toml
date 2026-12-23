@@ -1,5 +1,8 @@
 [workspace]
 members = ["vendor/tree-sitter-metta"]
+# `rust-facts/` holds standalone crates with their own workspace roots: the
+# stable wire codec (a path dependency below) and the pinned-nightly driver.
+exclude = ["rust-facts"]
 resolver = "2"
 
 [package]
@@ -83,6 +86,11 @@ ml-linfa = ["linfa", "linfa-trees"]
 # Rule-based pattern classification (no ML dependencies)
 ml-rules = []
 
+# Compiler-derived Rust facts: reads fact files published by the pinned driver
+# under `rust-facts/driver`. Pulls in only the stable wire codec; libcpg never
+# links or runs the compiler.
+rust-facts = ["dep:libcpg-rust-fact-wire"]
+
 # Language support features (tree-sitter grammars)
 lang-rust = ["dep:tree-sitter-rust"]
 lang-python = ["dep:tree-sitter-python"]
@@ -165,6 +173,9 @@ text-size = "1.1"
 
 # Error handling
 thiserror = "2.0"
+
+# Rust compiler-fact wire codec and receipt check (feature `rust-facts`)
+libcpg-rust-fact-wire = { path = "rust-facts/wire", version = "0.1.0", optional = true }
 
 # Regex for pattern matching
 regex = "1.11"
