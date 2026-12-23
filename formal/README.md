@@ -65,6 +65,14 @@ not depend on row or node order (J3), can only lose pairs when a colliding
 row or node is added (J4), pairs only members with the exact same key (J0),
 and is empty when the facts describe another source text (J5).
 
+[`RustFactsPcgRefinement.v`](rocq/RustFactsPcgRefinement.v) models how matched
+compiler Copy facts refine the place-capability graph. Refinement only removes
+relations and issues (P0); every removed relation is a move whose operand
+carries a Copy fact (P1); without Copy facts nothing changes (P2); a surviving
+move keeps its issue, so a qualified finding stays qualified (P3); borrow
+relations are never removed (P4); and an issue is removed only together with
+the last move it concerns (P5).
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

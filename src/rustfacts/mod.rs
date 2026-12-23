@@ -34,11 +34,19 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
 mod join;
+mod refine;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
+pub use refine::{
+    borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
+    AppliedCopyFact, RefinedBorrowReport, RefinedPcg,
+};
+
 #[cfg(test)]
 mod join_tests;
+#[cfg(test)]
+mod refine_tests;
 #[cfg(test)]
 mod tests;
 
@@ -203,7 +211,15 @@ impl RustFacts {
     /// this for the text it analyses before using any fact.
     #[must_use]
     pub fn describes_source(&self, source: &[u8]) -> bool {
-        source.len() == self.unit.source_bytes && receipt::sha256(source) == self.unit.source_sha256
+        self.unit.describes_source(source)
+    }
+}
+
+impl FactUnit {
+    /// Whether this compilation compiled exactly `source`.
+    #[must_use]
+    pub fn describes_source(&self, source: &[u8]) -> bool {
+        source.len() == self.source_bytes && receipt::sha256(source) == self.source_sha256
     }
 }
 

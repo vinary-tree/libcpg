@@ -1,0 +1,229 @@
+# Compiler-derived Rust facts
+
+`libcpg::rustfacts` (Cargo feature `rust-facts`) lets an analysis use facts
+that only the Rust compiler knows. This first capability answers one
+question: at a given use of a local variable, did the compiler **copy** the
+value or **move** it? libcpg uses the answer to remove false
+use-after-move findings from its ownership check.
+
+![A fact file is ingested, joined to the graph by exact byte range, and used to refine the place-capability graph for one compilation.](../../diagrams/rust-facts-refinement-pipeline.svg)
+
+## The problem
+
+libcpg builds a Code Property Graph (CPG) from a tree-sitter parse. A parse
+shows syntax, not types. Consider:
+
+```rust
+pub fn copy_then_reuse(distance: Meters) -> u32 {
+    let first = distance;
+    let second = distance;
+    first.0 + second.0
+}
+```
+
+Whether the second use of `distance` is an error depends on whether `Meters`
+implements `Copy`, which is decided by trait resolution. The place-capability
+analysis ([component reference](../graph/place-capability-analysis.md)) cannot
+see that, so it assumes each use is a move, records an
+`UnknownCopySemantics` issue, and reports a use-after-move finding marked
+`qualified` (meaning: this finding rests on missing type evidence).
+
+The compiler knows the answer. The pinned driver under `rust-facts/driver`
+reads it from the compiler's Mid-level Intermediate Representation (MIR) and
+publishes it as a **fact file**.
+
+## Terms
+
+- **Fact file**: one file published by the driver for one compilation. It is
+  a 144-byte producer receipt followed by canonical wire bytes; see the
+  [receipt specification](../../../rust-facts/wire/docs/receipt.md) and the
+  [wire format](../../../rust-facts/wire/README.md).
+- **Site fact**: one row of a fact file: a use of a local at a source byte
+  range, classified Copy or Move.
+- **Compilation unit**: one compiler invocation over one exact source text
+  with pinned compiler, target and arguments. `FactUnit` carries its identity.
+- **Operand node**: the CPG node for the expression that is copied or moved.
+- **Place-capability graph (PCG)**: the per-function move, borrow and
+  reborrow relations reconstructed by `place_capability_graph`.
+- **Source-only**: computed from the CPG alone, without compiler facts.
+
+## Three steps, each of which can refuse
+
+| Step | Function | Accepts when | Otherwise |
+|---|---|---|---|
+| Ingest | `ingest_published` | the receipt binds the file to the caller's source bytes and expected driver digest; the wire rows decode canonically against the same bytes; every row is a Copy or Move at a non-empty range inside the source | a typed `RustFactError`, and no facts |
+| Join | `join_sites` | the graph carries exactly the source text the facts describe | a typed `JoinRefusal`, and no pairing |
+| Refine | `place_capability_graph_with_facts`, `borrow_check_with_facts` | the join was computed for the source text the graph carries | a typed `JoinRefusal`, and no result |
+
+libcpg never runs or links the compiler. The caller runs the driver and
+passes in three byte strings: the fact file, the source text, and the SHA-256
+digest of the driver executable it ran.
+
+### Ingestion
+
+`RustFacts` has private fields and one constructor, so holding a value proves
+the three ingestion checks passed. Write `$`r`$` for "the receipt is
+accepted", `$`d`$` for "the rows decode", and `$`S`$` for the decoded rows.
+With `$`n`$` the source length in bytes, a row `$`s`$` is admissible when
+
+```math
+\mathrm{rel}(s) \in \{\mathrm{Copy}, \mathrm{Move}\}
+\;\wedge\; \mathrm{start}(s) < \mathrm{end}(s) \le n ,
+```
+
+and facts are returned exactly when
+`$`r \wedge d \wedge \forall s \in S.\ \mathrm{admissible}(s)`$`.
+
+### Join
+
+A fact and an operand node are paired only by **exact byte range**, and only
+when that range is unambiguous on both sides. Let `$`k(\cdot)`$` be the byte
+range of a fact or node, `$`F`$` the facts and `$`N`$` the candidate nodes.
+Fact `$`f`$` and node `$`v`$` are matched exactly when
+
+```math
+k(f) = k(v)
+\;\wedge\; |\{f' \in F : k(f') = k(f)\}| = 1
+\;\wedge\; |\{v' \in N : k(v') = k(f)\}| = 1
+```
+
+and the text under the range is a plain identifier. The candidate nodes are
+the operands of the move relations in the source-only PCG, because those are
+the uses a Copy fact can change.
+
+The pairing algorithm sorts both sides by range and walks them together:
+
+```text
+match_by_unique_key(sites, nodes):
+  ⟨order the positions of each side by key⟩
+  for each run of equal keys among the sites:
+    ⟨advance the node cursor to the first key not below this one⟩
+    ⟨measure the run of that key among the nodes⟩
+    if both runs have length 1: emit (site position, node position)
+  return the pairs in site order
+```
+
+Its cost is `$`O((|F| + |N|) \log(|F| + |N|))`$` time and
+`$`O(|F| + |N|)`$` space. Every unpaired fact is reported with a reason
+(`DuplicateRange`, `NoOperand`, `AmbiguousOperand`, `NotAnIdentifier`) and
+every unpaired candidate node is listed as source-only.
+
+### Refinement
+
+The refinement changes as little as possible:
+
+- A **Copy** fact matched to the operand of a move relation removes that one
+  relation.
+- An `UnknownCopySemantics` issue is dropped only when a move it concerns was
+  removed **and** no move it concerns is left.
+- A **Move** fact changes nothing. It does not clear an issue and does not
+  turn a qualified finding into an unqualified one.
+- An absent, unmatched or stale fact changes nothing.
+- Borrow and reborrow relations are never touched.
+
+The findings are then recomputed with the unchanged rules of `borrow_check`.
+
+`RefinedPcg` and `RefinedBorrowReport` carry the `FactUnit` they are valid
+for. `RefinedPcg` does not expose its inner graph, so it cannot be passed to
+`materialize_place_capability_overlay`: a refinement holds for one build and
+must not be written into the graph, where it would outlive that build.
+
+## Use
+
+The calls below are the ones `examples/rust_facts_refine.rs` makes; that
+example is compiled by the test suite and runs on the committed fixture:
+
+```rust
+use libcpg::rustfacts::{
+    borrow_check_with_facts, ingest_published, join_sites, IngestPolicy, WireLimits,
+};
+use libcpg::{borrow_check, CodePropertyGraph, CpgBuilder, Language, NodeId, TreeSitterCpgBuilder};
+
+fn refined_findings(
+    fact_file: &[u8],
+    source: &str,
+    label: &str,
+    expected_worker_sha256: [u8; 32],
+    function_in: impl Fn(&CodePropertyGraph) -> NodeId,
+) -> Result<(usize, usize), Box<dyn std::error::Error>> {
+    let policy = IngestPolicy {
+        expected_worker_sha256,
+        limits: WireLimits::local_test(),
+    };
+    let facts = ingest_published(fact_file, source.as_bytes(), label, &policy)?;
+    let cpg = TreeSitterCpgBuilder::new()
+        .build(source, Language::Rust)?
+        .with_source_code(source);
+    let join = join_sites(&cpg, &facts)?;
+    let function = function_in(&cpg);
+    let before = borrow_check(&cpg, function)?;
+    let after = borrow_check_with_facts(&cpg, function, &join)?;
+    Ok((before.len(), after.violations().len()))
+}
+```
+
+Run on the committed fixture, the example prints:
+
+```text
+3 facts matched, 0 compiler-only, 0 source-only
+clone: 0 finding(s) from syntax, 0 after 0 compiler Copy fact(s)
+copy_then_reuse: 1 finding(s) from syntax, 0 after 2 compiler Copy fact(s)
+move_once: 0 finding(s) from syntax, 0 after 0 compiler Copy fact(s)
+```
+
+### Producing a fact file
+
+Build `rust-facts/driver-cli` with the pinned toolchain `nightly-2026-09-03`
+and run it as `libcpg-rust-fact-cli --publish SOURCE.rs PRIVATE_OUTPUT_DIR`.
+The driver publishes only inside the resource-limited systemd service profile
+described in the [driver README](../../../rust-facts/driver/README.md), and
+it refuses otherwise. Three points matter to a consumer:
+
+- `label` is the canonical absolute path of the file the driver compiled.
+- `expected_worker_sha256` is the SHA-256 of the driver executable.
+- The driver accepts one self-contained source file. It refuses files that
+  declare modules, use `derive` or other macros that expand items, or need
+  other crates. Facts are therefore available for such files only.
+
+## Trust boundary
+
+| Guarantee | Basis |
+|---|---|
+| The facts were written for exactly this source text | receipt source digest and canonical decode against the caller's bytes |
+| The facts were written by a program with the expected digest | receipt worker digest; the caller chooses which digest to trust |
+| A fact is used only at the node for the same use | exact, two-sided-unique byte range, on identical source text |
+| A refinement only removes a finding the compiler contradicts | refinement rule, below |
+
+The receipt is not a signature. A caller that takes the expected driver
+digest from an untrusted place gets no producer guarantee. The digests are
+SHA-256 ([FIPS 180-4](https://doi.org/10.6028/NIST.FIPS.180-4)).
+
+A refined result says what holds for one compilation: one compiler build,
+target, and set of arguments. It is not a statement about other
+configurations of the same source.
+
+## Verification
+
+Each step has a Rocq model, and every model invariant has a same-named
+property test that compares the production code with an independently
+written statement of the invariant.
+
+| Model | Invariants | Property tests |
+|---|---|---|
+| [`RustFactsReceipt.v`](../../../formal/rocq/RustFactsReceipt.v) | R0–R4: the check accepts exactly the valid receipts | `rust-facts/wire/tests/receipt.rs` |
+| [`RustFactsIngest.v`](../../../formal/rocq/RustFactsIngest.v) | I0–I4: facts exist only when every gate holds, and are bound to the caller's source | `src/rustfacts/tests.rs` |
+| [`RustFactsSiteJoin.v`](../../../formal/rocq/RustFactsSiteJoin.v) | J0–J5: partial one-to-one map, order independence, collisions only remove matches, other source matches nothing | `src/rustfacts/join_tests.rs` |
+| [`RustFactsPcgRefinement.v`](../../../formal/rocq/RustFactsPcgRefinement.v) | P0–P5: only removals, each removal justified by a Copy fact, identity without Copy facts, surviving moves keep their issue, borrows untouched | `src/rustfacts/refine_tests.rs` |
+
+End-to-end tests ingest a fact file published by the real pinned driver
+(`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check
+that the false finding disappears while the genuine move is unchanged.
+
+```sh
+scripts/verify-rust-facts-formal.sh
+cargo test --locked --features rust-facts,lang-rust --lib rustfacts
+cargo run --locked --example rust_facts_refine --features rust-facts,lang-rust
+```
+
+The script fails if a model declaration depends on an assumption or if an
+invariant has no same-named property test.

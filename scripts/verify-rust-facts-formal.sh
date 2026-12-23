@@ -18,6 +18,7 @@ bash rust-facts/wire/scripts/verify_receipt_formal.sh
 models=(
     "RustFactsIngest|I|5|8|src/rustfacts/tests.rs|src/rustfacts/mod.rs"
     "RustFactsSiteJoin|J|6|9|src/rustfacts/join_tests.rs|src/rustfacts/join.rs"
+    "RustFactsPcgRefinement|P|6|9|src/rustfacts/refine_tests.rs|src/rustfacts/refine.rs"
 )
 
 mkdir -p target/verification

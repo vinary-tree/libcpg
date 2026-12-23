@@ -169,6 +169,8 @@ pub use projection::{
     projection_of, GraphProjection, ProjectionError, ProjectionKind, UndirectedProjection,
 };
 
+#[cfg(feature = "rust-facts")]
+pub(crate) use place_capability::borrow_check_from_pcg;
 pub use place_capability::{
     borrow_check, materialize_place_capability_overlay, place_capability_graph, BorrowViolation,
     BorrowViolationKind, CapabilityPlace, CapabilityPlaceKind, CopySemantics, Pcg, PcgIssue,

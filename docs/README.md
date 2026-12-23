@@ -346,6 +346,8 @@ let slice = backward_slice(&cpg, func, 256);         // bounded backward slice
 
 [Rust place-capability analysis](components/graph/place-capability-analysis.md)
 
+[Compiler-derived Rust facts: ingestion, join and refinement](components/rust-facts/README.md)
+
 [Advisory taint and maybe-null analysis](components/graph/taint-analysis.md)
 
 [System dependence and interprocedural slicing](components/graph/system-dependence-slicing.md)

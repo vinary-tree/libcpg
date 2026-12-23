@@ -274,6 +274,10 @@ tree-sitter-rholang = { package = "rholang-tree-sitter", path = "/home/dylon/Wor
 # shim once that crate adopts tree-sitter-language / tree-sitter 0.26.
 tree-sitter-metta = { package = "tree-sitter-metta", path = "vendor/tree-sitter-metta" }
 
+[[example]]
+name = "rust_facts_refine"
+required-features = ["rust-facts", "lang-rust"]
+
 [[bench]]
 name = "scc_analysis"
 harness = false

@@ -99,7 +99,7 @@ proptest! {
 }
 
 #[cfg(feature = "lang-rust")]
-mod with_parser {
+pub(crate) mod with_parser {
     use super::super::tests::{fixture_policy, FIXTURE_FILE, FIXTURE_LABEL, FIXTURE_SOURCE};
     use super::*;
     use crate::{CodePropertyGraph, CpgBuilder, Language, TreeSitterCpgBuilder};

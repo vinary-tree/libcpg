@@ -26,6 +26,15 @@ node identity.
 Both analysis functions return `AnalysisError::UnknownNode` or
 `AnalysisError::NotAFunction` for an invalid function selector.
 
+## Refinement with compiler facts
+
+With the `rust-facts` feature, `rustfacts::place_capability_graph_with_facts`
+and `rustfacts::borrow_check_with_facts` refine this analysis using Copy/Move
+facts published by the pinned compiler driver. A matched Copy fact removes the
+move relation that was assumed for lack of type evidence, and with it any
+finding that rested only on that assumption. See
+[Compiler-derived Rust facts](../rust-facts/README.md).
+
 ## Evidence pipeline
 
 1. Select the function's AST scope with an iterative traversal.

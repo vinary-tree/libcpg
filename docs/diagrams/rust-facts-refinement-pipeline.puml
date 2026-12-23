@@ -1,0 +1,56 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title Compiler facts refine the ownership check for one exact source text
+
+|Caller|
+start
+:Run the pinned driver on the source file\nand hash the driver executable; <<#DBE4FF>>
+:Pass fact-file bytes, source bytes,\nsource label and expected driver digest; <<#DBE4FF>>
+
+|rustfacts::ingest_published|
+if (receipt binds file to this source\nand this driver digest?) then (no)
+  :RustFactError::Receipt; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+if (wire rows decode canonically\nagainst the same source?) then (no)
+  :RustFactError::Decode; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+if (every row is Copy or Move at a\nnon-empty range inside the source?) then (no)
+  :RustFactError::Site; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:RustFacts for one compilation; <<#C3FAE8>>
+
+|rustfacts::join_sites|
+if (graph carries exactly the source\nthe facts describe?) then (no)
+  :JoinRefusal; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Candidate nodes = operands of\nreconstructed move relations; <<#E5DBFF>>
+:Pair a fact and a node only when their byte range\noccurs exactly once on each side\nand covers a plain identifier; <<#E5DBFF>>
+:SiteJoin: matched, compiler-only, source-only; <<#C3FAE8>>
+
+|rustfacts::*_with_facts|
+:Build the source-only place-capability graph; <<#FFF3BF>>
+:Remove each move relation whose operand\ncarries a matched Copy fact; <<#FFF3BF>>
+:Drop an UnknownCopySemantics issue only\nwhen no move it concerns is left; <<#FFF3BF>>
+:Re-run the unchanged finding rules; <<#FFF3BF>>
+:RefinedPcg / RefinedBorrowReport,\ntagged with the compilation identity; <<#B2F2BB>>
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#DBE4FF> | caller-supplied input |
+  | <#E5DBFF> | exact-range pairing |
+  | <#FFF3BF> | refinement of the source-only result |
+  | <#C3FAE8> | verified intermediate value |
+  | <#B2F2BB> | result valid for this build only |
+  | <#FFC9C9> | typed refusal, nothing returned |
+end legend
+@enduml

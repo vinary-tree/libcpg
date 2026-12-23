@@ -299,6 +299,20 @@ pub fn borrow_check(
     function: NodeId,
 ) -> Result<Vec<BorrowViolation>, AnalysisError> {
     let pcg = place_capability_graph(cpg, function)?;
+    Ok(borrow_check_from_pcg(cpg, function, &pcg))
+}
+
+/// Derives the advisory findings of [`borrow_check`] from an already built
+/// place-capability graph of `function`.
+///
+/// Splitting this from graph construction lets a caller that holds
+/// compiler-derived facts refine the graph first and then reuse the same
+/// finding rules unchanged.
+pub(crate) fn borrow_check_from_pcg(
+    cpg: &CodePropertyGraph,
+    function: NodeId,
+    pcg: &Pcg,
+) -> Vec<BorrowViolation> {
     let scope: BTreeSet<_> = function_scope_nodes(cpg, function).into_iter().collect();
     let adjacency = cfg_adjacency(cpg, &scope);
     let qualified_places: BTreeSet<_> = pcg
@@ -366,7 +380,7 @@ pub fn borrow_check(
         }
     }
 
-    Ok(findings.into_iter().collect())
+    findings.into_iter().collect()
 }
 
 /// Materializes a valid report as idempotent PlaceCapability edges.
