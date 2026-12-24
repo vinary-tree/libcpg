@@ -14,7 +14,8 @@ skinparam note {
 
 component "Call nodes + LockKind\nAcquireRead · AcquireWrite · Release" as TYPED #DBE4FF
 component "Resolved lock Variable\nDefinition / DefUse / Reference" as ID #FFF3BF
-component "Per-process ordered skeleton\nlock events + resolved calls" as SKELETON #C3FAE8
+component "LockEvidence\nper process: ordered LockStep list\nacquire · release · call" as SKELETON #C3FAE8
+component "Adapter-supplied steps\n(e.g. Rust compiler facts)\nlock = declaration node" as ADAPTER #FFF3BF
 component "Finite acquisition summaries\nown plus callee resources" as SUMMARY #E5DBFF
 component "Held-lock stack\nrelease removes latest matching lock" as HELD #D3F9D8
 component "Lock-order projection\nA -> B: B acquired while A held" as GRAPH #FFE8CC
@@ -24,6 +25,7 @@ component "LockOrderCycle\nprocesses · resources · sites/ranges · call" as RE
 
 TYPED --> SKELETON
 ID --> SKELETON
+ADAPTER --> SKELETON : lock_order_deadlocks
 SKELETON --> SUMMARY : resolved call targets
 SKELETON --> HELD : direct order
 SUMMARY --> HELD : call while lock held

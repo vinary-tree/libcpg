@@ -326,6 +326,8 @@ let slice = backward_slice(&cpg, func, 256);         // bounded backward slice
 
 [0077 Owned semantic evidence for Datalog](design/0077-owned-semantic-datalog-evidence.md)
 
+[0078 Lock order from supplied evidence](design/0078-lock-order-from-supplied-evidence.md)
+
 ### API reference
 [Graph / analysis reference](api/graph-reference.md) · [Builder reference](api/builder-reference.md) · [Pattern / algorithm / GNN reference](api/pattern-reference.md) · [Approximate-matching reference](api/approximate-matching-reference.md) · [Expression-IR reference](api/expression-ir-reference.md) · [Expression-equivalence reference](api/expression-equivalence-reference.md) · [Semantic expression-flow reference](api/semantic-expression-flow-reference.md) · [Semantic Datalog reference](api/semantic-datalog-reference.md)
 

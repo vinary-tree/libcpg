@@ -20,12 +20,20 @@ It owns no parser, scheduler, or graph mutation.
 | `DeadlockWitness::Communication` | waiter/producer/channel plus receive/send sites and ranges |
 | `DeadlockWitness::LockOrder` | processes, resources, modes, sites/ranges, optional call site |
 | `LockKind` / `LockMode` | frontend/adapter-owned typed synchronization metadata |
+| `LockStep` / `LockEvidence` | a process's ordered acquire, release and call steps, built by the caller ([ADR-0078](../../design/0078-lock-order-from-supplied-evidence.md)) |
+| `lock_order_deadlocks(&LockEvidence)` | the lock-order half alone, from supplied steps; the graph is not read |
 
 ## Internal flow
 
 ![Wait-for construction](../../diagrams/wait-for-deadlock.svg)
 
 ![Lock-order construction](../../diagrams/lock-order-deadlock.svg)
+
+The lock-order flow has two stages. `communication_deadlocks` first turns
+graph labels into `LockEvidence`, then gives it to `lock_order_deadlocks`.
+An adapter that knows a locking API from another source, such as
+[Rust compiler facts](../rust-facts/README.md), builds the evidence
+itself and calls the second stage directly.
 
 Both flows end in `GraphProjection::External` and `projection_sccs`. The module
 does not duplicate Tarjan SCC logic. Internal ordered maps select stable

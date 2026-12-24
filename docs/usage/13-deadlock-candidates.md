@@ -56,6 +56,33 @@ the most recent matching resource from the held stack.
 Do not annotate calls by substring inside the analyzer. Resolve the library API
 in a frontend/adapter, then attach `LockKind` as typed evidence.
 
+When labels cannot say enough, supply the steps directly. This is the case
+when a lock is a struct field (the first identifier under `self.a.lock()`
+is `self`) or when a lock is released by scope:
+
+```rust
+use libcpg::{lock_order_deadlocks, LockEvidence, LockMode, LockStep, NodeId, SourceRange};
+
+/// Two processes that take locks `a` and `b` in opposite orders.
+fn inversion(first: NodeId, second: NodeId, a: NodeId, b: NodeId) -> usize {
+    let acquire = |resource, site: u32| LockStep::Acquire {
+        resource,
+        mode: LockMode::Write,
+        site: NodeId::new(site),
+        range: SourceRange::from_bytes(site, site + 1),
+    };
+    let mut evidence = LockEvidence::new();
+    evidence.set_steps(first, vec![acquire(a, 100), acquire(b, 110)]);
+    evidence.set_steps(second, vec![acquire(b, 200), acquire(a, 210)]);
+    lock_order_deadlocks(&evidence).len() // 1
+}
+```
+
+`resource` is any node that is the same for every acquisition of one lock.
+Steps are in the order the process performs them; add
+`LockStep::Release` where a lock stops being held and `LockStep::Call`
+where the process calls another process of the evidence.
+
 ## 3. Communication interpretation
 
 A process is initially blocked only when its first relevant event is a resolved

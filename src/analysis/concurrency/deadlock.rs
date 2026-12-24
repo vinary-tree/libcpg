@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    CodePropertyGraph, CpgNodeKind, GraphProjection, LockKind, LockMode, MsgKind, NodeId,
-    ProjectionKind, SourceRange,
+    CodePropertyGraph, CpgNodeKind, GraphProjection, LockMode, MsgKind, NodeId, ProjectionKind,
+    SourceRange,
 };
 
 use super::super::{function_scope_nodes, projection_sccs};
@@ -266,27 +266,74 @@ fn communication_findings(
     findings
 }
 
+/// One step of a process that matters to lock ordering, in the order the
+/// process performs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LockEvent {
-    process: NodeId,
-    kind: LockKind,
-    resource: Option<NodeId>,
-    site: NodeId,
-    range: SourceRange,
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LockStep {
+    /// The process acquires a lock.
+    Acquire {
+        /// Declaration that identifies the lock: the same node for every
+        /// acquisition of that lock, in every process.
+        resource: NodeId,
+        /// Whether the acquisition excludes other holders.
+        mode: LockMode,
+        /// Node of the acquiring operation.
+        site: NodeId,
+        /// Source range of `site`.
+        range: SourceRange,
+    },
+    /// The process stops holding a lock. `None` means some lock that could
+    /// not be identified, after which the process is taken to hold none.
+    Release {
+        /// The released lock, when it is known.
+        resource: Option<NodeId>,
+    },
+    /// The process calls another process of the evidence, which may
+    /// acquire locks while the caller's are held.
+    Call {
+        /// Node of the call.
+        site: NodeId,
+        /// The called process.
+        callee: NodeId,
+    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LockSkeletonEvent {
-    Lock(LockEvent),
-    Call { site: NodeId, callee: NodeId },
+/// The lock steps of each process, supplied from outside the graph.
+///
+/// [`communication_deadlocks`] builds this from the lock labels on graph
+/// nodes. An adapter that knows a language's locking API better than labels
+/// can express, such as one that reads a compiler's resolution of each call,
+/// builds it directly and calls [`lock_order_deadlocks`]. The adapter is
+/// responsible for lock identity: two acquisitions name the same
+/// `resource` exactly when they take the same lock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockEvidence {
+    steps: BTreeMap<NodeId, Vec<LockStep>>,
 }
 
-impl LockSkeletonEvent {
-    fn site(self) -> NodeId {
-        match self {
-            Self::Lock(event) => event.site,
-            Self::Call { site, .. } => site,
-        }
+impl LockEvidence {
+    /// Evidence with no process.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the steps of `process`, in the order it performs them,
+    /// replacing any earlier steps of that process.
+    pub fn set_steps(&mut self, process: NodeId, steps: Vec<LockStep>) {
+        self.steps.insert(process, steps);
+    }
+
+    /// The steps of `process`; empty when it has none.
+    #[must_use]
+    pub fn steps(&self, process: NodeId) -> &[LockStep] {
+        self.steps.get(&process).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every process with steps, ascending.
+    pub fn processes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.steps.keys().copied()
     }
 }
 
@@ -300,14 +347,22 @@ struct Acquisition {
 }
 
 impl Acquisition {
-    fn from_event(event: LockEvent) -> Option<Self> {
-        Some(Self {
-            process: event.process,
-            resource: event.resource?,
-            mode: event.kind.acquisition_mode()?,
-            site: event.site,
-            range: event.range,
-        })
+    fn from_step(process: NodeId, step: LockStep) -> Option<Self> {
+        match step {
+            LockStep::Acquire {
+                resource,
+                mode,
+                site,
+                range,
+            } => Some(Self {
+                process,
+                resource,
+                mode,
+                site,
+                range,
+            }),
+            LockStep::Release { .. } | LockStep::Call { .. } => None,
+        }
     }
 
     fn stable_key(self) -> (NodeId, NodeId, LockMode) {
@@ -331,9 +386,21 @@ struct LockEdge {
 }
 
 fn lock_order_findings(cpg: &CodePropertyGraph, processes: &[NodeId]) -> Vec<DeadlockFinding> {
-    let skeletons = lock_skeletons(cpg, processes);
-    let summaries = reachable_acquisitions(&skeletons);
-    let mut edges = build_lock_edges(&skeletons, &summaries);
+    lock_order_deadlocks(&graph_lock_evidence(cpg, processes))
+}
+
+/// Reports lock-order deadlock candidates from lock steps supplied by the
+/// caller.
+///
+/// An edge `A -> B` exists when some process acquires `B` while it holds
+/// `A`, directly or through a called process's reachable acquisitions.
+/// A strongly connected component of that graph is reported unless every
+/// edge in it joins two shared acquisitions. Acquiring a lock that is
+/// already held adds no edge. The result is deterministic and depends only
+/// on `evidence`.
+pub fn lock_order_deadlocks(evidence: &LockEvidence) -> Vec<DeadlockFinding> {
+    let summaries = reachable_acquisitions(evidence);
+    let mut edges = build_lock_edges(evidence, &summaries);
     edges.sort_unstable_by_key(|edge| {
         (
             edge.held_lock,
@@ -409,12 +476,11 @@ fn lock_order_findings(cpg: &CodePropertyGraph, processes: &[NodeId]) -> Vec<Dea
     findings
 }
 
-fn lock_skeletons(
-    cpg: &CodePropertyGraph,
-    processes: &[NodeId],
-) -> BTreeMap<NodeId, Vec<LockSkeletonEvent>> {
+/// The lock steps the graph's own labels describe: calls labelled with a
+/// [`LockKind`] and resolved calls between `processes`, in node order.
+fn graph_lock_evidence(cpg: &CodePropertyGraph, processes: &[NodeId]) -> LockEvidence {
     let process_set: BTreeSet<_> = processes.iter().copied().collect();
-    let mut result = BTreeMap::new();
+    let mut evidence = LockEvidence::new();
     for &process in processes {
         let mut sites: Vec<_> = function_scope_nodes(cpg, process)
             .into_iter()
@@ -425,49 +491,52 @@ fn lock_skeletons(
             .collect();
         sites.sort_unstable();
 
-        let mut events = Vec::new();
+        let mut steps = Vec::with_capacity(sites.len());
         for site in sites {
             let Some(node) = cpg.node(site) else {
                 continue;
             };
             if let Some(kind) = node.lock_kind {
-                events.push(LockSkeletonEvent::Lock(LockEvent {
-                    process,
-                    kind,
-                    resource: resolve_event_variable(cpg, site),
-                    site,
-                    range: node.range,
-                }));
+                let resource = resolve_event_variable(cpg, site);
+                match (kind.acquisition_mode(), resource) {
+                    (Some(mode), Some(resource)) => steps.push(LockStep::Acquire {
+                        resource,
+                        mode,
+                        site,
+                        range: node.range,
+                    }),
+                    // An acquisition of a lock that cannot be identified
+                    // orders nothing.
+                    (Some(_), None) => {}
+                    (None, resource) => steps.push(LockStep::Release { resource }),
+                }
             } else if let CpgNodeKind::Call {
                 target: Some(callee),
                 ..
             } = &node.kind
             {
                 if process_set.contains(callee) {
-                    events.push(LockSkeletonEvent::Call {
+                    steps.push(LockStep::Call {
                         site,
                         callee: *callee,
                     });
                 }
             }
         }
-        events.sort_unstable_by_key(|event| event.site());
-        result.insert(process, events);
+        evidence.set_steps(process, steps);
     }
-    result
+    evidence
 }
 
 fn reachable_acquisitions(
-    skeletons: &BTreeMap<NodeId, Vec<LockSkeletonEvent>>,
+    evidence: &LockEvidence,
 ) -> BTreeMap<NodeId, BTreeMap<NodeId, Acquisition>> {
     let mut summaries = BTreeMap::<NodeId, BTreeMap<NodeId, Acquisition>>::new();
-    for (&process, events) in skeletons {
+    for (&process, steps) in &evidence.steps {
         let summary = summaries.entry(process).or_default();
-        for &event in events {
-            if let LockSkeletonEvent::Lock(lock) = event {
-                if let Some(acquisition) = Acquisition::from_event(lock) {
-                    insert_representative(summary, acquisition);
-                }
+        for &step in steps {
+            if let Some(acquisition) = Acquisition::from_step(process, step) {
+                insert_representative(summary, acquisition);
             }
         }
     }
@@ -475,10 +544,10 @@ fn reachable_acquisitions(
     loop {
         let snapshot = summaries.clone();
         let mut changed = false;
-        for (&process, events) in skeletons {
+        for (&process, steps) in &evidence.steps {
             let summary = summaries.entry(process).or_default();
-            for &event in events {
-                let LockSkeletonEvent::Call { callee, .. } = event else {
+            for &step in steps {
+                let LockStep::Call { callee, .. } = step else {
                     continue;
                 };
                 let Some(callee_summary) = snapshot.get(&callee) else {
@@ -509,34 +578,32 @@ fn insert_representative(
 }
 
 fn build_lock_edges(
-    skeletons: &BTreeMap<NodeId, Vec<LockSkeletonEvent>>,
+    evidence: &LockEvidence,
     summaries: &BTreeMap<NodeId, BTreeMap<NodeId, Acquisition>>,
 ) -> Vec<LockEdge> {
     let mut edges = Vec::new();
-    for (&process, events) in skeletons {
+    for (&process, steps) in &evidence.steps {
         let mut held = Vec::<Acquisition>::new();
-        for &event in events {
-            match event {
-                LockSkeletonEvent::Lock(lock) => {
-                    if let Some(acquisition) = Acquisition::from_event(lock) {
-                        for &prior in &held {
-                            push_lock_edge(&mut edges, prior, acquisition, process, None);
-                        }
-                        held.push(acquisition);
-                    } else if lock.kind == LockKind::Release {
-                        match lock.resource {
-                            Some(resource) => {
-                                if let Some(position) =
-                                    held.iter().rposition(|held| held.resource == resource)
-                                {
-                                    held.remove(position);
-                                }
-                            }
-                            None => held.clear(),
-                        }
+        for &step in steps {
+            match step {
+                LockStep::Acquire { .. } => {
+                    let acquisition = Acquisition::from_step(process, step)
+                        .expect("an acquire step is an acquisition");
+                    for &prior in &held {
+                        push_lock_edge(&mut edges, prior, acquisition, process, None);
+                    }
+                    held.push(acquisition);
+                }
+                LockStep::Release {
+                    resource: Some(resource),
+                } => {
+                    if let Some(position) = held.iter().rposition(|held| held.resource == resource)
+                    {
+                        held.remove(position);
                     }
                 }
-                LockSkeletonEvent::Call { site, callee, .. } => {
+                LockStep::Release { resource: None } => held.clear(),
+                LockStep::Call { site, callee } => {
                     let Some(reachable) = summaries.get(&callee) else {
                         continue;
                     };
@@ -581,7 +648,7 @@ fn push_lock_edge(
 mod tests {
     use super::*;
     use crate::{
-        CpgEdgeKind, CpgNode, DfgEdgeKind, Language, MethodSignature, ScopeId, Visibility,
+        CpgEdgeKind, CpgNode, DfgEdgeKind, Language, LockKind, MethodSignature, ScopeId, Visibility,
     };
     use proptest::prelude::*;
 
@@ -961,7 +1028,7 @@ mod tests {
         add_lock_event(&mut cpg, 20, 2_010, 100, LockKind::AcquireWrite);
         let events = extract_events(&cpg);
         let processes: Vec<_> = events.keys().copied().collect();
-        let summaries = reachable_acquisitions(&lock_skeletons(&cpg, &processes));
+        let summaries = reachable_acquisitions(&graph_lock_evidence(&cpg, &processes));
         assert!(summaries[&NodeId::new(10)].contains_key(&NodeId::new(100)));
         assert!(summaries[&NodeId::new(20)].contains_key(&NodeId::new(100)));
     }
@@ -1072,5 +1139,166 @@ mod tests {
                 breaker.is_none(),
             );
         }
+
+        #[test]
+        fn graph_evidence_gives_the_same_findings(reverse in any::<bool>()) {
+            // The graph's labels and the same steps written out by hand.
+            let cpg = lock_fixture_with_reversed_edges(reverse);
+            let mut evidence = LockEvidence::new();
+            evidence.set_steps(NodeId::new(10), vec![acquire(100, LockMode::Write, 1_000), acquire(200, LockMode::Write, 1_010)]);
+            evidence.set_steps(NodeId::new(20), vec![acquire(200, LockMode::Write, 2_000), acquire(100, LockMode::Write, 2_010)]);
+            prop_assert_eq!(lock_order_deadlocks(&evidence), communication_deadlocks(&cpg));
+        }
+
+        #[test]
+        fn every_reported_lock_cycle_is_a_cycle_of_witnessed_edges_with_an_exclusive_one(
+            processes in prop::collection::vec(steps(), 1..5),
+        ) {
+            let mut evidence = LockEvidence::new();
+            for (index, steps) in processes.iter().enumerate() {
+                evidence.set_steps(NodeId::new(10 + index as u32), steps.clone());
+            }
+            let findings = lock_order_deadlocks(&evidence);
+            // The same evidence entered in the opposite order gives the same findings.
+            let mut reversed = LockEvidence::new();
+            for (index, steps) in processes.iter().enumerate().rev() {
+                reversed.set_steps(NodeId::new(10 + index as u32), steps.clone());
+            }
+            prop_assert_eq!(&lock_order_deadlocks(&reversed), &findings);
+
+            for finding in &findings {
+                prop_assert_eq!(finding.kind, DeadlockFindingKind::LockOrderCycle);
+                let mut successors = BTreeMap::<NodeId, BTreeSet<NodeId>>::new();
+                let mut exclusive = false;
+                for witness in &finding.witnesses {
+                    let DeadlockWitness::LockOrder {
+                        held_lock, acquired_lock, held_mode, acquired_mode, ..
+                    } = *witness else {
+                        return Err(TestCaseError::fail("a lock finding has only lock witnesses"));
+                    };
+                    prop_assert_ne!(held_lock, acquired_lock);
+                    prop_assert!(finding.resources.contains(&held_lock));
+                    prop_assert!(finding.resources.contains(&acquired_lock));
+                    successors.entry(held_lock).or_default().insert(acquired_lock);
+                    exclusive |= held_mode == LockMode::Write || acquired_mode == LockMode::Write;
+                }
+                prop_assert!(exclusive);
+                // Every lock of the finding reaches every other along witnesses.
+                for &start in &finding.resources {
+                    let mut reached = BTreeSet::new();
+                    let mut work = vec![start];
+                    while let Some(lock) = work.pop() {
+                        for &next in successors.get(&lock).into_iter().flatten() {
+                            if reached.insert(next) {
+                                work.push(next);
+                            }
+                        }
+                    }
+                    prop_assert_eq!(&reached, &finding.resources.iter().copied().collect::<BTreeSet<_>>());
+                }
+            }
+        }
+    }
+
+    fn acquire(resource: u32, mode: LockMode, site: u32) -> LockStep {
+        LockStep::Acquire {
+            resource: NodeId::new(resource),
+            mode,
+            site: NodeId::new(site),
+            range: SourceRange::from_bytes(site, site + 1),
+        }
+    }
+
+    /// The steps of one process over three locks and calls to four processes.
+    fn steps() -> impl Strategy<Value = Vec<LockStep>> {
+        prop::collection::vec(
+            prop_oneof![
+                4 => (100_u32..103, any::<bool>(), 1_000_u32..1_040).prop_map(|(lock, write, site)| {
+                    acquire(lock, if write { LockMode::Write } else { LockMode::Read }, site)
+                }),
+                2 => prop::option::of(100_u32..103).prop_map(|lock| LockStep::Release {
+                    resource: lock.map(NodeId::new),
+                }),
+                1 => (10_u32..14, 2_000_u32..2_010).prop_map(|(callee, site)| LockStep::Call {
+                    site: NodeId::new(site),
+                    callee: NodeId::new(callee),
+                }),
+            ],
+            0..8,
+        )
+    }
+
+    #[test]
+    fn evidence_supplied_by_the_caller_orders_locks_like_labels_do() {
+        let write = |lock, site| acquire(lock, LockMode::Write, site);
+        let read = |lock, site| acquire(lock, LockMode::Read, site);
+        let process = NodeId::new;
+        let findings = |steps: &[(u32, Vec<LockStep>)]| {
+            let mut evidence = LockEvidence::new();
+            for (id, steps) in steps {
+                evidence.set_steps(process(*id), steps.clone());
+            }
+            lock_order_deadlocks(&evidence)
+        };
+        // Opposite orders in two processes: one cycle over both locks.
+        let inversion = findings(&[
+            (10, vec![write(100, 1_000), write(200, 1_010)]),
+            (20, vec![write(200, 2_000), write(100, 2_010)]),
+        ]);
+        assert_eq!(inversion.len(), 1);
+        assert_eq!(inversion[0].resources, [process(100), process(200)]);
+        assert_eq!(inversion[0].processes, [process(10), process(20)]);
+        // Shared acquisitions in opposite orders exclude nobody.
+        assert!(findings(&[
+            (10, vec![read(100, 1_000), read(200, 1_010)]),
+            (20, vec![read(200, 2_000), read(100, 2_010)]),
+        ])
+        .is_empty());
+        // The first lock is released before the second is taken.
+        let release = |lock| LockStep::Release {
+            resource: Some(process(lock)),
+        };
+        assert!(findings(&[
+            (10, vec![write(100, 1_000), release(100), write(200, 1_010)]),
+            (20, vec![write(200, 2_000), write(100, 2_010)]),
+        ])
+        .is_empty());
+        // A release of an unidentified lock is taken to release everything.
+        assert!(findings(&[
+            (
+                10,
+                vec![
+                    write(100, 1_000),
+                    LockStep::Release { resource: None },
+                    write(200, 1_010)
+                ]
+            ),
+            (20, vec![write(200, 2_000), write(100, 2_010)]),
+        ])
+        .is_empty());
+        // The second lock is taken by a called process.
+        let through_call = findings(&[
+            (
+                10,
+                vec![
+                    write(100, 1_000),
+                    LockStep::Call {
+                        site: process(1_500),
+                        callee: process(30),
+                    },
+                ],
+            ),
+            (20, vec![write(200, 2_000), write(100, 2_010)]),
+            (30, vec![write(200, 3_000)]),
+        ]);
+        assert_eq!(through_call.len(), 1);
+        assert!(through_call[0].witnesses.iter().any(|witness| matches!(
+            witness,
+            DeadlockWitness::LockOrder { via_call: Some(site), .. } if *site == process(1_500)
+        )));
+        // Taking a lock that is already held orders nothing.
+        assert!(findings(&[(10, vec![write(100, 1_000), write(100, 1_010)])]).is_empty());
+        // A process with no steps has none.
+        assert!(LockEvidence::new().steps(process(10)).is_empty());
     }
 }

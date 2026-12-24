@@ -600,6 +600,7 @@ analyzer never infers it from a call's source spelling.
 | Function | Signature | Result |
 |---|---|---|
 | `communication_deadlocks` | `fn(&CodePropertyGraph) -> Vec<DeadlockFinding>` | Communication wait-for SCCs followed by conflicting lock-order SCCs, all deterministically ordered. |
+| `lock_order_deadlocks` | `fn(&LockEvidence) -> Vec<DeadlockFinding>` | Conflicting lock-order SCCs from caller-supplied `LockStep` lists per process; the graph is not read. |
 
 `DeadlockFinding` contains a `DeadlockFindingKind`, sorted `processes`, sorted
 channel/lock `resources`, `DeadlockWitness` values, and explanatory `detail`.
