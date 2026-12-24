@@ -5,15 +5,18 @@ Import ListNotations.
     a site guarded by the same check written through another receiver is
     reported as lacking it. The compiler says which definition each call
     reaches. A guard is re-read as a shape: its nodes in order, with each
-    exactly resolved call named by its definition, every other call
-    marked unresolved, and every other node (an operator, a parameter, a
-    name or a literal by its text) named so that nodes that differ get
-    different names. A finding is set aside when every guard it expects
-    has a witness whose shape is exactly the shape of a condition at the
-    finding's site.
+    exactly resolved call named by its definition, every node that
+    cannot be compared marked so (a call without an exact resolution, an
+    identifier traced to a definition other than a parameter), and every
+    other node (an operator, a parameter, a name or a literal by its
+    text) named so that nodes that differ get different names. A finding
+    is set aside when every guard it expects has a witness, and every
+    witness of it has exactly the shape of a condition at the finding's
+    site.
 
-    A definition is a number, and so is the name of any node that is not
-    a call ([Syntax]). A finding is modelled by the witness shapes of
+    A definition is a number, and so is the name of any comparable node
+    that is not a call ([Syntax]). [Unresolved] stands for every node
+    that cannot be compared. A finding is modelled by the witness shapes of
     each guard it expects and the shapes of the conditions at its site.
     Which conditions those are (the site must lie on the branch taken
     when the condition holds, and a peer site on that of the witness) is
@@ -21,8 +24,8 @@ Import ListNotations.
     it is not in the lists.
 
     PROPERTY Z0 prop_z0_nothing_is_added_and_order_is_kept ANCHOR split_authz_findings
-    PROPERTY Z1 prop_z1_a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness ANCHOR every_expected_guard_is_covered
-    PROPERTY Z2 prop_z2_a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered ANCHOR guard_shape_is_covered
+    PROPERTY Z1 prop_z1_a_finding_is_set_aside_only_when_every_witness_of_every_expected_guard_is_covered ANCHOR every_expected_guard_is_covered
+    PROPERTY Z2 prop_z2_a_guard_with_an_uncomparable_node_or_no_resolved_call_is_never_covered ANCHOR guard_shape_is_covered
     PROPERTY Z3 prop_z3_without_a_guard_at_the_site_nothing_is_covered ANCHOR guard_shape_is_covered
     PROPERTY Z4 prop_z4_more_guards_at_the_site_never_uncover_a_guard ANCHOR guard_shape_is_covered
     PROPERTY Z5 prop_z5_a_finding_that_expects_no_guard_always_remains ANCHOR every_expected_guard_is_covered
@@ -57,7 +60,10 @@ Definition cover (witness : shape) (site_guards : list shape) : bool :=
 Definition witnesses := list shape.
 
 Definition guard_is_covered (site_guards : list shape) (guard : witnesses) : bool :=
-  existsb (fun witness => cover witness site_guards) guard.
+  match guard with
+  | [] => false
+  | _ => forallb (fun witness => cover witness site_guards) guard
+  end.
 
 Record finding := {
   expected_guards : list witnesses;
@@ -92,13 +98,16 @@ Proof.
     rewrite aside in remains. discriminate.
 Qed.
 
-(** Z1: a finding set aside expects at least one guard, and each guard it
-    expects has a witness that is covered at the finding's site. *)
-Theorem a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness :
+(** Z1: a finding set aside expects at least one guard, each guard it
+    expects has at least one witness, and every witness of every guard
+    it expects is covered at the finding's site. One matching peer is
+    not enough. *)
+Theorem a_finding_is_set_aside_only_when_every_witness_of_every_expected_guard_is_covered :
   forall findings found, In found (refuted findings) ->
   expected_guards found <> [] /\
   forall guard, In guard (expected_guards found) ->
-    exists witness, In witness guard /\ cover witness (guards_at_site found) = true.
+    guard <> [] /\
+    forall witness, In witness guard -> cover witness (guards_at_site found) = true.
 Proof.
   intros findings found member. unfold refuted in member.
   apply filter_In in member. destruct member as [_ aside].
@@ -107,15 +116,17 @@ Proof.
   split; [discriminate |].
   intros guard listed.
   rewrite forallb_forall in aside. specialize (aside guard listed).
-  unfold guard_is_covered in aside. apply existsb_exists in aside.
-  destruct aside as [witness [is_witness covered]].
-  exists witness. split; [exact is_witness | exact covered].
+  unfold guard_is_covered in aside.
+  destruct guard as [| head tail]; [discriminate |].
+  split; [discriminate |].
+  intros witness is_witness.
+  rewrite forallb_forall in aside. exact (aside witness is_witness).
 Qed.
 
-(** Z2: a guard with a call the compiler did not resolve is never
-    covered, and neither is one without a resolved call, whatever guards
-    the site carries. *)
-Theorem a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered :
+(** Z2: a guard with a node that cannot be compared is never covered,
+    and neither is one without a resolved call, whatever guards the site
+    carries. *)
+Theorem a_guard_with_an_uncomparable_node_or_no_resolved_call_is_never_covered :
   forall witness site_guards,
   (In Unresolved witness -> cover witness site_guards = false) /\
   (existsb is_resolved witness = false -> cover witness site_guards = false).
@@ -177,8 +188,8 @@ Proof.
 Qed.
 
 Print Assumptions nothing_is_added_and_order_is_kept.
-Print Assumptions a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness.
-Print Assumptions a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered.
+Print Assumptions a_finding_is_set_aside_only_when_every_witness_of_every_expected_guard_is_covered.
+Print Assumptions a_guard_with_an_uncomparable_node_or_no_resolved_call_is_never_covered.
 Print Assumptions without_a_guard_at_the_site_nothing_is_covered.
 Print Assumptions more_guards_at_the_site_never_uncover_a_guard.
 Print Assumptions a_finding_that_expects_no_guard_always_remains.

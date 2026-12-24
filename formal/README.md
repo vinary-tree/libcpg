@@ -207,9 +207,10 @@ true branch of a condition of the same shape as an expected guard, where
 a shape names each resolved call by its definition and every other node
 so that differing nodes differ. The findings set aside and those
 that remain hold exactly the input findings (Z0). A finding is set aside
-only when it expects a guard and every expected guard has a witness
-covered at its site (Z1). A guard with a call the compiler did not
-resolve, or with no resolved call, is never covered (Z2). Without a
+only when it expects a guard, every expected guard has a witness, and
+every witness of every expected guard is covered at its site (Z1). A
+guard with a node that cannot be compared, or with no resolved call, is
+never covered (Z2). Without a
 guard at the site nothing is covered (Z3). More guards at the site never
 uncover a guard (Z4). A finding that expects no guard always remains
 (Z5). A covered guard has exactly the shape of a guard at the site, so a

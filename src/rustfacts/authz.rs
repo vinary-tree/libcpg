@@ -17,9 +17,10 @@
 //!
 //! The comparison is stricter than the syntactic one everywhere except
 //! the callee of a resolved call. Operators, field accesses and
-//! arguments must match; names other than parameters and literals are
-//! compared by their text; a call inside the receiver is part of the
-//! shape. A negated check, a check combined with another condition, a
+//! arguments must match; parameters, other names and literals are
+//! compared by their text; a local that is not purely a parameter never
+//! matches; a call inside the receiver is part of the shape; and every
+//! peer's guard must match, not one. A negated check, a check combined with another condition, a
 //! check of another constant, a site on the `else` branch, and a
 //! different check are therefore not accepted.
 //!
@@ -54,11 +55,16 @@ pub enum GuardToken {
     /// A call with no attached exact resolution: decided at run time or
     /// per instantiation, or written inside a macro call.
     UnresolvedCall,
-    /// A use of a function parameter. Which parameter is not compared:
-    /// peers name theirs differently.
-    Parameter,
-    /// Any other identifier, by its text: a constant, a pattern
-    /// (`Ok`, `Err`), a `let` binding, a method name.
+    /// A use of a function parameter and of nothing else, by the
+    /// parameter's name: every definition the graph traces the identifier
+    /// to is a parameter.
+    Parameter(String),
+    /// An identifier the graph traces to some other definition: a `let`
+    /// binding, an assignment, a constant. Its value is not known to be
+    /// the peers', so a shape containing one never covers.
+    UntrackedValue,
+    /// An identifier the graph traces to no definition, by its text: a
+    /// pattern (`Ok`, `Err`), a method name, a type.
     Name(String),
     /// A literal, by its source text, so `7u32` and `0` differ.
     Literal(String),
@@ -71,29 +77,36 @@ pub enum GuardToken {
 /// `witness` is the shape of one guard at a peer site; `site_guards` are
 /// the shapes of the conditions at the site in question. The witness is
 /// covered when it contains at least one resolved call, contains no
-/// unresolved call, and one of the site's guards has exactly its shape.
+/// unresolved call and no untracked value, and one of the site's guards
+/// has exactly its shape.
 #[must_use]
 pub fn guard_shape_is_covered(witness: &[GuardToken], site_guards: &[Vec<GuardToken>]) -> bool {
     witness
         .iter()
         .any(|token| matches!(token, GuardToken::Resolved { .. }))
-        && !witness
-            .iter()
-            .any(|token| matches!(token, GuardToken::UnresolvedCall))
+        && !witness.iter().any(|token| {
+            matches!(
+                token,
+                GuardToken::UnresolvedCall | GuardToken::UntrackedValue
+            )
+        })
         && site_guards.iter().any(|guard| guard.as_slice() == witness)
 }
 
 /// Whether a finding is refuted: it expects at least one guard, and every
-/// expected guard has a covered witness.
+/// expected guard has at least one witness and all of its witnesses are
+/// covered.
 ///
 /// `guards` has one entry per expected guard, listing for each of its
-/// witnesses whether [`guard_shape_is_covered`] holds for it.
+/// witnesses whether [`guard_shape_is_covered`] holds for it. One peer
+/// whose guard happens to match is not enough: the guard is expected
+/// because many peers carry it, so all of them must agree with the site.
 #[must_use]
 pub fn every_expected_guard_is_covered(guards: &[Vec<bool>]) -> bool {
     !guards.is_empty()
         && guards
             .iter()
-            .all(|witnesses| witnesses.iter().any(|&covered| covered))
+            .all(|witnesses| !witnesses.is_empty() && witnesses.iter().all(|&covered| covered))
 }
 
 /// Splits `findings` into those `refutes` accepts and the rest, each in
@@ -165,15 +178,32 @@ fn is_path_of_names(cpg: &CodePropertyGraph, node: NodeId) -> bool {
     true
 }
 
-/// Whether the graph links the identifier at `node` to a function
-/// parameter by a definition-use edge.
-fn is_parameter_use(cpg: &CodePropertyGraph, node: NodeId) -> bool {
-    cpg.incoming_edges(node).any(|edge| {
-        matches!(edge.kind, CpgEdgeKind::DataFlow(DfgEdgeKind::DefUse))
-            && cpg
-                .node(edge.source)
-                .is_some_and(|source| matches!(source.kind, CpgNodeKind::Parameter { .. }))
-    })
+/// What the graph's definition-use edges say the identifier at `node`
+/// refers to.
+enum Definitions {
+    /// No definition reaches it.
+    None,
+    /// Every definition that reaches it is a function parameter.
+    OnlyParameters,
+    /// Some definition that reaches it is something else.
+    Other,
+}
+
+fn definitions_of(cpg: &CodePropertyGraph, node: NodeId) -> Definitions {
+    let mut found = Definitions::None;
+    for edge in cpg.incoming_edges(node) {
+        if !matches!(
+            edge.kind,
+            CpgEdgeKind::DataFlow(DfgEdgeKind::DefUse | DfgEdgeKind::ReachingDef)
+        ) {
+            continue;
+        }
+        match cpg.node(edge.source).map(|source| &source.kind) {
+            Some(CpgNodeKind::Parameter { .. }) => found = Definitions::OnlyParameters,
+            _ => return Definitions::Other,
+        }
+    }
+    found
 }
 
 /// The shape of the guard rooted at `root`: its nodes in postorder, with
@@ -234,10 +264,10 @@ pub fn guard_shape(
                         }
                     },
                     CpgNodeKind::Identifier { name, .. } if children.is_empty() => {
-                        if is_parameter_use(cpg, node) {
-                            GuardToken::Parameter
-                        } else {
-                            GuardToken::Name(name.to_string())
+                        match definitions_of(cpg, node) {
+                            Definitions::OnlyParameters => GuardToken::Parameter(name.to_string()),
+                            Definitions::Other => GuardToken::UntrackedValue,
+                            Definitions::None => GuardToken::Name(name.to_string()),
                         }
                     }
                     CpgNodeKind::Literal { .. } if children.is_empty() => GuardToken::Literal(
@@ -310,10 +340,11 @@ fn conditions_of(cpg: &CodePropertyGraph, site: NodeId) -> Vec<NodeId> {
 /// that remain, each in its original order.
 ///
 /// A finding is refuted when [`every_expected_guard_is_covered`] holds
-/// for it. A witness of an expected guard counts only when one of the
-/// finding's peer sites lies on its true branch, and
-/// [`guard_shape_is_covered`] decides it against the shapes of the
-/// conditions on whose true branch the finding's site lies.
+/// for it. A witness of an expected guard is covered only when one of
+/// the finding's peer sites lies on its true branch and
+/// [`guard_shape_is_covered`] holds for it against the shapes of the
+/// conditions on whose true branch the finding's site lies. Every
+/// witness of every expected guard must be.
 #[must_use]
 pub fn split_by_resolved_guards(
     cpg: &CodePropertyGraph,
@@ -391,8 +422,8 @@ impl RefinedAuthzAnalysis {
 ///
 /// A finding set aside is one whose site runs only when a condition
 /// holds that has the shape of its peers' guard, see [`guard_shape`]. It
-/// is not proved authorised: which parameter is passed to the check is
-/// not compared, and the check itself is not analysed.
+/// is not proved authorised: parameters are compared by name, not by
+/// what the caller passes, and the check itself is not analysed.
 ///
 /// Refused when the graph does not carry the source text the facts
 /// describe, and with [`JoinRefusal::SourceMismatch`] when `resolutions`

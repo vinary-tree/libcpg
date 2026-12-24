@@ -837,17 +837,19 @@ postorder list of its nodes in which each node is named as follows.
 | callee expression of such a call, when it is only a path of names (`policy.authorize`, `self.policy.authorize`) | left out | the definition already says what is called |
 | callee expression that contains anything else, such as a call (`self.other().authorize`) | kept, node by node | a call inside the receiver must not be hidden |
 | any other call | `UnresolvedCall` | a shape containing one never covers |
-| identifier the graph links to a function parameter | `Parameter` | peers name their parameters differently |
-| any other identifier (a constant, `Ok`, `Err`, a `let` binding) | `Name(text)` | `GUEST` and `ADMIN` are different checks |
+| identifier every definition of which, by the graph's definition-use edges, is a function parameter | `Parameter(name)` | a parameter is the caller's value; its name keeps `authorize(user)` apart from `authorize(id)` |
+| identifier with any other definition (a `let` binding, an assignment, a constant) | `UntrackedValue` | its value is not known to be the peers'; a shape containing one never covers |
+| identifier with no definition in the graph (`Ok`, `Err`, a method name) | `Name(text)` | `Ok(_)` and `Err(_)` are different checks |
 | literal | `Literal(text)` | the source text, so `7u32` and `0` differ |
 | every other node (operators, field accesses, argument lists) | its syntactic fingerprint | unchanged |
 
 ```text
 guard                          shape (postorder; d is the resolved definition of authorize)
-policy.authorize(user)         Parameter, Unknown(arguments), Resolved(d)
-self.policy.authorize(user)    Parameter, Unknown(arguments), Resolved(d)
-!self.policy.authorize(user)   Parameter, Unknown(arguments), Resolved(d), UnaryOperator(!)
-self.policy.authorize(GUEST)   Name(GUEST), Unknown(arguments), Resolved(d)
+policy.authorize(user)         Parameter(user), Unknown(arguments), Resolved(d)
+self.policy.authorize(user)    Parameter(user), Unknown(arguments), Resolved(d)
+!self.policy.authorize(user)   Parameter(user), Unknown(arguments), Resolved(d), UnaryOperator(!)
+self.policy.authorize(id)      Parameter(id), Unknown(arguments), Resolved(d)
+self.policy.authorize(GUEST)   UntrackedValue, Unknown(arguments), Resolved(d)
 ```
 
 Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. A site **runs
@@ -859,31 +861,37 @@ witness `$`w`$` of an expected guard (a guard at a peer site) is
 **covered** when some peer site runs when `$`w`$` holds and
 
 ```math
-\sigma(w)\ \text{names at least one resolved call} \;\land\; \sigma(w)\ \text{names no unresolved call} \;\land\; \exists g \in C(s):\ \sigma(g) = \sigma(w)
+\sigma(w)\ \text{names at least one resolved call} \;\land\; \sigma(w)\ \text{names no unresolved call and no untracked value} \;\land\; \exists g \in C(s):\ \sigma(g) = \sigma(w)
 ```
 
-and the finding is set aside when it expects at least one guard and every
-expected guard has a covered witness. The findings set aside are returned
+and the finding is set aside when it expects at least one guard, every
+expected guard has a witness, and **every** witness of every expected
+guard is covered. A guard is expected because many peers carry it, so one
+peer that happens to match the site is not enough. The findings set aside
+are returned
 by `RefinedAuthzAnalysis::refuted_by_resolved_guards`; the rest of the
 analysis result is unchanged.
 
-The fixture `tests/fixtures/rust-facts/authz.rs` has fifteen functions
-that delete a row. The analysis reports ten of them; with the facts, one
-is set aside:
+The fixture `tests/fixtures/rust-facts/authz.rs` has twenty-three
+functions that delete a row. The analysis reports thirteen of them; with
+the facts, one is set aside:
 
 | Function | Guard at the deletion | Without facts | With facts |
 |---|---|---|---|
-| `baseline`, `first` to `fourth` | `if policy.authorize(user)` | not reported | not reported |
+| `baseline`, `first` to `fourth`, `peer_six` to `peer_ten` | `if policy.authorize(user)` | not reported | not reported |
 | `fifth` | `if self.policy.authorize(user)` | reported | **set aside** |
 | `sixth` | none | reported | reported |
 | `seventh` | `if !self.policy.authorize(user)` | reported | reported: the shape has a negation |
 | `eighth` | `self.policy.authorize(user);` with the answer discarded | reported | reported: not a condition |
 | `ninth` | `if self.policy.authorize(user) \|\| user == 7` | reported | reported: the shape has another operand |
 | `tenth` | deletion in the `else` branch of the check | reported | reported: does not run when the check holds |
-| `eleventh` | `if self.policy.authorize(GUEST)` | reported | reported: a constant, not a parameter |
+| `eleventh` | `if self.policy.authorize(GUEST)` | reported | reported: a constant is an untracked value |
 | `twelfth` | `if self.policy.authorize(7u32)` | reported | reported: a literal, not a parameter |
 | `thirteenth` | `if self.other().authorize(user)` | reported | reported: the receiver contains a call |
 | `fourteenth` | `if !self.policy.authorize(user) { return; }` before the deletion | reported | reported: not in the block run when a condition holds |
+| `fifteenth` | `let user = GUEST + user;` then `if self.policy.authorize(user)` | reported | reported: `user` is no longer only the parameter |
+| `sixteenth` | `user = GUEST;` then `if self.policy.authorize(user)` | reported | reported: `user` was reassigned |
+| `seventeenth` | `if self.policy.authorize(id)` | reported | reported: another parameter is checked |
 
 `thirteenth` and `fourteenth` are guarded correctly and stay reported.
 The rule accepts only what it can compare node for node, so it leaves
@@ -892,8 +900,9 @@ above describe.
 
 What the rule does and does not establish:
 
-- **Only the callee path of a resolved call is relaxed.** Operators,
-  arguments, field accesses, names and literals must match. A negated
+- **Only the callee path of a resolved call is relaxed, and all peers
+  must agree.** Operators, arguments, field accesses, names and literals
+  must match, for every peer guard and not just one. A negated
   check, a check joined to another condition, a check of another
   constant, a call of a different definition, and a guard that checks a
   field instead of calling anything are all left reported.
@@ -908,9 +917,12 @@ What the rule does and does not establish:
   witness. The `else` branch, code after an early return, a loop or
   `match` that merely contains the site, and a call statement whose
   answer is discarded do not qualify.
-- **Which parameter is passed is not compared.** `authorize(user)` and
-  `authorize(id)` have the same shape when both are parameters, as they
-  have the same fingerprint in the syntactic analysis.
+- **Parameters are compared by name.** `authorize(user)` and
+  `authorize(id)` differ, and so do peers that name the same parameter
+  differently; such a finding stays. What a caller passes for the
+  parameter is not compared.
+- **A local that is not purely a parameter never matches.** A `let`
+  binding, a reassigned parameter and a constant are untracked values.
 - **The check itself is not analysed.** A finding set aside is one whose
   site runs under the same check as its peers. It is not proved
   authorised, which is why it is returned with its reason instead of
@@ -1480,7 +1492,7 @@ written statement of the invariant.
 | [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
 | [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
 | [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
-| [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z6: nothing is added and order is kept, a finding is set aside only when every expected guard has a covered witness, a guard with an unresolved call or no resolved call is never covered, without a guard at the site nothing is covered, more guards at the site never uncover a guard, a finding that expects no guard remains, a covered guard has exactly the shape of a guard at the site | `src/rustfacts/authz_tests.rs` |
+| [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z6: nothing is added and order is kept, a finding is set aside only when every witness of every expected guard is covered, a guard with an uncomparable node or no resolved call is never covered, without a guard at the site nothing is covered, more guards at the site never uncover a guard, a finding that expects no guard remains, a covered guard has exactly the shape of a guard at the site | `src/rustfacts/authz_tests.rs` |
 | [`RustFactsCancellation.v`](../../../formal/rocq/RustFactsCancellation.v) | Y0–Y4: every row has a stored fact and a type fact in the suspending body, a type that needs no drop is never listed, without stored or type facts nothing is listed, every stored variable that may need drop is listed, another fact never removes a row | `src/rustfacts/cancellation_tests.rs` |
 | [`RustFactsReceiverRefute.v`](../../../formal/rocq/RustFactsReceiverRefute.v) | X0–X4: nothing is added and order is kept, a finding is set aside only for a borrowed receiver that is the place, a missing fact or a receiver taken by value never refutes, a finding of another kind remains, splitting what remains sets nothing more aside | `src/rustfacts/receivers_tests.rs` |
 | [`RustFactsReconcile.v`](../../../formal/rocq/RustFactsReconcile.v) | M0–M5: every fact is counted once, a fact has no node exactly when no node has its range, the two lists split the compiler-only facts, a family is complete exactly when nothing is compiler-only, totals are sums, a fact joined by two ranges has a node exactly when both do | `src/rustfacts/reconcile_tests.rs` |

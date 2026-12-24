@@ -10,7 +10,8 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 /// A token drawn from a small alphabet: two definitions, an unresolved
-/// call, a negation, a parameter, two names and two literals.
+/// call, a negation, two parameters, an untracked value, two names and
+/// two literals.
 fn token() -> impl Strategy<Value = GuardToken> {
     prop_oneof![
         (0_u8..2).prop_map(|index| GuardToken::Resolved {
@@ -22,7 +23,8 @@ fn token() -> impl Strategy<Value = GuardToken> {
             kind: CheckNodeKind::UnaryOperator("!".into()),
             child_count: 1,
         })),
-        Just(GuardToken::Parameter),
+        (0_u8..2).prop_map(|index| GuardToken::Parameter(format!("parameter{index}"))),
+        Just(GuardToken::UntrackedValue),
         (0_u8..2).prop_map(|index| GuardToken::Name(format!("NAME{index}"))),
         (0_u8..2).prop_map(|index| GuardToken::Literal(format!("{index}u32"))),
     ]
@@ -74,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn prop_z1_a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness(
+    fn prop_z1_a_finding_is_set_aside_only_when_every_witness_of_every_expected_guard_is_covered(
         guards in prop::collection::vec(shapes(), 0..4),
         site_guards in shapes(),
     ) {
@@ -90,25 +92,28 @@ proptest! {
         let set_aside = every_expected_guard_is_covered(&covered);
         let expected = !guards.is_empty()
             && guards.iter().all(|witnesses| {
-                witnesses
-                    .iter()
-                    .any(|witness| guard_shape_is_covered(witness, &site_guards))
+                !witnesses.is_empty()
+                    && witnesses
+                        .iter()
+                        .all(|witness| guard_shape_is_covered(witness, &site_guards))
             });
         prop_assert_eq!(set_aside, expected);
     }
 
     #[test]
-    fn prop_z2_a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered(
+    fn prop_z2_a_guard_with_an_uncomparable_node_or_no_resolved_call_is_never_covered(
         witness in shape(),
         site_guards in shapes(),
         position in 0_usize..5,
     ) {
         // Even when the site carries the very same guard.
         let mut with_same = site_guards;
-        let mut with_unresolved = witness.clone();
-        with_unresolved.insert(position.min(with_unresolved.len()), GuardToken::UnresolvedCall);
-        with_same.push(with_unresolved.clone());
-        prop_assert!(!guard_shape_is_covered(&with_unresolved, &with_same));
+        for uncomparable in [GuardToken::UnresolvedCall, GuardToken::UntrackedValue] {
+            let mut with_uncomparable = witness.clone();
+            with_uncomparable.insert(position.min(with_uncomparable.len()), uncomparable);
+            with_same.push(with_uncomparable.clone());
+            prop_assert!(!guard_shape_is_covered(&with_uncomparable, &with_same));
+        }
         let without_calls: Vec<GuardToken> =
             witness.into_iter().filter(|token| !is_resolved(token)).collect();
         with_same.push(without_calls.clone());
@@ -140,9 +145,10 @@ proptest! {
         prop_assert!(!every_expected_guard_is_covered(&[]));
         // A guard with no witness is not covered either.
         prop_assert!(!every_expected_guard_is_covered(&[witnesses.clone(), Vec::new()]));
+        // One covered witness among uncovered ones is not enough.
         prop_assert_eq!(
             every_expected_guard_is_covered(std::slice::from_ref(&witnesses)),
-            witnesses.contains(&true)
+            !witnesses.is_empty() && !witnesses.contains(&false)
         );
     }
 
@@ -211,11 +217,12 @@ mod with_parser {
         cpg
     }
 
-    /// Five of the fifteen mutations must carry a guard for it to be
-    /// expected.
+    /// Ten of the twenty-three mutations must carry a guard for it to
+    /// be expected. The cases written through `self.policy` share one
+    /// syntactic fingerprint, which must stay below that support.
     fn analysis(cpg: &CodePropertyGraph) -> AuthzAnalysis {
         let config = AuthzAnalysisConfig {
-            minimum_support: PopulationThreshold::new(5, 15),
+            minimum_support: PopulationThreshold::new(10, 23),
             minimum_population: 5,
             peer_scope: PeerScope::WholeProgram,
             ..AuthzAnalysisConfig::default()
@@ -235,7 +242,7 @@ mod with_parser {
     fn a_site_guarded_by_the_same_check_through_another_receiver_is_set_aside() {
         let facts = facts();
         let cpg = analysed_graph();
-        // Five functions guard `db.delete(id)` with `policy.authorize(user)`.
+        // Ten functions guard `db.delete(id)` with `policy.authorize(user)`.
         // `fifth` guards it with `self.policy.authorize(user)`, the same
         // method written through a field. `sixth` does not guard it.
         // `seventh` runs it when the check fails, `eighth` calls the check
@@ -243,7 +250,9 @@ mod with_parser {
         // `tenth` deletes on the `else` branch, `eleventh` and `twelfth`
         // check a constant and a literal instead of the user, `thirteenth`
         // checks through a receiver that is itself a call, and
-        // `fourteenth` returns early when the check fails.
+        // `fourteenth` returns early when the check fails. `fifteenth`
+        // shadows the user with another value, `sixteenth` reassigns it,
+        // and `seventeenth` checks the row id instead of the user.
         let before = analysis(&cpg);
         let reported: Vec<&str> = before
             .findings
@@ -262,7 +271,10 @@ mod with_parser {
                 "eleventh",
                 "twelfth",
                 "thirteenth",
-                "fourteenth"
+                "fourteenth",
+                "fifteenth",
+                "sixteenth",
+                "seventeenth"
             ]
         );
 
@@ -297,7 +309,10 @@ mod with_parser {
                 "eleventh",
                 "twelfth",
                 "thirteenth",
-                "fourteenth"
+                "fourteenth",
+                "fifteenth",
+                "sixteenth",
+                "seventeenth"
             ]
         );
         assert_eq!(set_aside, ["fifth"]);

@@ -56,6 +56,36 @@ pub fn fourth(policy: &Admin, db: &mut Store, user: u32, id: u32) {
     }
 }
 
+pub fn peer_six(policy: &Admin, db: &mut Store, user: u32, id: u32) {
+    if policy.authorize(user) {
+        db.delete(id);
+    }
+}
+
+pub fn peer_seven(policy: &Admin, db: &mut Store, user: u32, id: u32) {
+    if policy.authorize(user) {
+        db.delete(id);
+    }
+}
+
+pub fn peer_eight(policy: &Admin, db: &mut Store, user: u32, id: u32) {
+    if policy.authorize(user) {
+        db.delete(id);
+    }
+}
+
+pub fn peer_nine(policy: &Admin, db: &mut Store, user: u32, id: u32) {
+    if policy.authorize(user) {
+        db.delete(id);
+    }
+}
+
+pub fn peer_ten(policy: &Admin, db: &mut Store, user: u32, id: u32) {
+    if policy.authorize(user) {
+        db.delete(id);
+    }
+}
+
 impl Service {
     pub fn fifth(&self, db: &mut Store, user: u32, id: u32) {
         if self.policy.authorize(user) {
@@ -115,6 +145,26 @@ impl Service {
             return;
         }
         db.delete(id);
+    }
+
+    pub fn fifteenth(&self, db: &mut Store, user: u32, id: u32) {
+        let user = GUEST + user;
+        if self.policy.authorize(user) {
+            db.delete(id);
+        }
+    }
+
+    pub fn sixteenth(&self, db: &mut Store, mut user: u32, id: u32) {
+        user = GUEST;
+        if self.policy.authorize(user) {
+            db.delete(id);
+        }
+    }
+
+    pub fn seventeenth(&self, db: &mut Store, user: u32, id: u32) {
+        if self.policy.authorize(id) {
+            db.delete(user);
+        }
     }
 
     fn other(&self) -> Admin {
