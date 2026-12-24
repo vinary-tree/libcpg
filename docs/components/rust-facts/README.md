@@ -1064,6 +1064,7 @@ On the fixture `tests/fixtures/rust-facts/reconcile.rs`:
 | `Captures` | the ranges of the closure and of the captured variable's binding | 2 | 1 | 1 | 0 |
 | `Suspensions` | the end of the await expression | 4 | 3 | 1 | 0 |
 | `StoredVariables` | the range of the variable's binding | 6 | 6 | 0 | 0 |
+| `Loans` | the range of the borrow expression | 12 | 11 | 1 | 0 |
 
 The one place use without a node is `pair.right` in
 `vec![copied, pair.right.len()]`. The nineteen that are not joinable have
@@ -1084,7 +1085,13 @@ await expression that ends where it ends, and has no node when no await
 expression ends there: `assert!(leaf().await == 1, "one")` suspends, and
 the graph has no await expression for it. An analysis that looks for
 awaits in the graph alone misses that suspension; the report says so.
-Every variable a suspension keeps is attached.
+Every variable a suspension keeps is attached. The one loan without a
+node is the receiver borrow of `pair.right.len()` inside `vec![..]`.
+
+The report counts facts; it is not a verdict about the code. A family
+with no facts is complete because nothing was left unattached, and says
+nothing else: a file without loan facts has not been shown free of
+borrow conflicts. In total 127 of the fixture's 157 facts are attached.
 
 The report is valid for one compilation and one graph. It is refused, not
 partially filled, when the graph does not carry the source text the facts

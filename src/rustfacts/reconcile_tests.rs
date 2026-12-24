@@ -308,6 +308,38 @@ pub(crate) mod with_parser {
     }
 
     #[test]
+    fn loans_are_counted_with_the_reason_each_is_unattached() {
+        let facts = facts();
+        let cpg = graph(SOURCE);
+        let report = reconcile(&cpg, &facts).expect("the facts describe this source");
+        let loans = report
+            .family(FactFamily::Loans)
+            .expect("the family is reported");
+        let join = join_loans(&cpg, &facts).expect("joins");
+        assert_eq!(loans.attached(), join.attached().len());
+        assert_eq!((loans.facts, loans.attached()), (12, 11));
+        let borrow = |fact: usize| (facts.loans()[fact].start_byte, facts.loans()[fact].end_byte);
+        // The receiver borrow of `pair.right.len()` is written inside
+        // `vec![..]`: the compiler says where it is live, and the graph
+        // has no expression to attach that to.
+        assert_eq!(texts(&loans.no_node, borrow), ["pair.right"]);
+        assert!(loans.not_joinable.is_empty());
+        // Eight families, each reported once.
+        assert_eq!(report.families().len(), 8);
+        assert_eq!(report.facts(), 26 + 76 + 14 + 17 + 2 + 4 + 6 + 12);
+        assert_eq!(report.attached(), 6 + 75 + 9 + 16 + 1 + 3 + 6 + 11);
+    }
+
+    #[test]
+    fn a_family_without_facts_is_complete_and_says_nothing() {
+        // A file with no borrow has an empty loan family. It is complete
+        // only in the sense that nothing was left unattached.
+        let empty = reconcile_family(FactFamily::Loans, &[], &[], &[(0, 4)]);
+        assert!(empty.is_complete());
+        assert_eq!((empty.facts, empty.attached()), (0, 0));
+    }
+
+    #[test]
     fn a_report_is_refused_for_another_text() {
         let facts = facts();
         let other = graph("fn other() {}\n");

@@ -17,7 +17,7 @@
 //! `formal/rocq/RustFactsReconcile.v` (M0 to M4).
 
 use super::closures::{checked_source, nodes_with_ranges};
-use super::loans::join_stored_variables;
+use super::loans::{join_loans, join_stored_variables};
 use super::{
     join_call_resolutions, join_captures, join_local_types, join_place_uses, join_suspensions,
     join_variable_lifetimes, FactUnit, JoinRefusal, RustUseFacts,
@@ -51,6 +51,9 @@ pub enum FactFamily {
     /// Which variables a suspension keeps ([`join_stored_variables`]).
     /// Joined by the range of the variable's binding.
     StoredVariables,
+    /// Where each borrow is live ([`join_loans`]). Joined by the range
+    /// of the borrow expression.
+    Loans,
 }
 
 /// Why a fact is attached to no graph node.
@@ -240,7 +243,7 @@ pub fn reconcile(
         .collect();
     node_ranges.sort_unstable();
     node_ranges.dedup();
-    let mut families = Vec::with_capacity(7);
+    let mut families = Vec::with_capacity(8);
 
     let uses = join_place_uses(cpg, facts)?;
     let ranges: Vec<(usize, usize)> = facts
@@ -338,6 +341,19 @@ pub fn reconcile(
         FactFamily::StoredVariables,
         &ranges,
         stored.compiler_only(),
+        &node_ranges,
+    ));
+
+    let loans = join_loans(cpg, facts)?;
+    let ranges: Vec<(usize, usize)> = facts
+        .loans()
+        .iter()
+        .map(|loan| (loan.start_byte, loan.end_byte))
+        .collect();
+    families.push(reconcile_family(
+        FactFamily::Loans,
+        &ranges,
+        loans.compiler_only(),
         &node_ranges,
     ));
 
