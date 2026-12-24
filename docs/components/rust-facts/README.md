@@ -1411,6 +1411,314 @@ Three limits:
 - **Lifetimes across functions.** A loan that is live at return is flagged;
   what the caller may do with the returned reference is not reported.
 
+## Which locks are taken, and in what order
+
+Two threads **deadlock** when each waits for something the other holds
+and neither can proceed. The commonest cause in lock-based code is a
+**lock-order inversion**: one function takes lock `A` and then lock `B`
+while another takes `B` and then `A`. Each can take its first lock and
+then wait for ever for its second (Coffman, Elphick and Shoshani, 1971,
+[doi:10.1145/356586.356588](https://doi.org/10.1145/356586.356588)).
+
+libcpg has an analysis for this,
+[`lock_order_deadlocks`](../graph/deadlock-analysis.md). On Rust it had
+nothing to read, because three questions cannot be answered from syntax:
+
+| Question | Why syntax cannot answer it | Compiler fact that does |
+|---|---|---|
+| Does this call take a lock? | `door.lock()` may be any method named `lock` | the call resolves to an inherent method of `std::sync::Mutex` or `RwLock` |
+| Which lock? | `self.balance` and `self.history` are different locks; `LEFT` written in two functions is the same one | the definition of the `static` or struct field the receiver refers to |
+| Until when is it held? | Rust has no unlock call; the lock is released when its guard is dropped | where the guard variable is moved away or dropped |
+
+![From the compiler's resolution of each call to lock-order deadlock candidates](../../diagrams/rust-facts-lock-order.svg)
+
+### Terms
+
+- A **lock** is a value of type `std::sync::Mutex<T>` or
+  `std::sync::RwLock<T>`.
+- An **acquisition** is a call that waits for a lock and returns holding
+  it: `Mutex::lock`, `RwLock::read` or `RwLock::write`.
+- An acquisition is **exclusive** when nobody else can hold the lock at
+  the same time (`lock`, `write`) and **shared** when other shared
+  holders are allowed (`read`).
+- A **guard** is the value an acquisition returns
+  (`MutexGuard`, `RwLockReadGuard`, `RwLockWriteGuard`). The lock is
+  released when the guard is dropped.
+- A **hold** is the stretch of source text over which a guard keeps its
+  lock.
+- A **deadlock candidate** is a finding that some schedule of the
+  functions involved may deadlock. It is advisory: the analysis does not
+  know which functions actually run at the same time.
+
+### What the driver reports for each acquisition
+
+The driver looks at every call of every body. A call is a **candidate**
+when the compiler resolved it to an inherent method of the standard
+library's `Mutex` or `RwLock`. It finds those two types by the names the
+compiler itself gives them (its diagnostic items), not by the text of a
+path, so an alias, a re-export or a `use ... as` makes no difference,
+and a user method named `lock` is never a candidate.
+
+```text
+CLASSIFY(call):
+  if the callee is not an inherent method of Mutex or RwLock:
+      not a candidate                          -- not counted
+  if the call is not written in the user's text, or the method is not
+     lock, read or write:
+      excluded                                 -- counted in the ledger
+  else:
+      emitted, with mode exclusive (lock, write) or shared (read)
+```
+
+`try_lock`, `try_read`, `try_write`, `get_mut`, `into_inner` and the
+other methods are excluded on purpose: none of them waits while holding
+another lock in a way that orders the two.
+
+For an emitted call the driver names the lock and the guard by two short
+walks over the body's assignments. Both stop after `TRACE_CAP = 8`
+steps, so the work per call is bounded.
+
+```text
+TRACE-LOCK(receiver):                          -- which lock is this?
+  x <- receiver
+  repeat at most 8 times:
+      if x is a reference to a static S:        return Static(S)
+      if x is assigned exactly once, from a place whose last
+         projection is field F of a struct:     return Field(F)
+      if x is assigned exactly once, from a copy, move, borrow or
+         dereference of local y:                x <- y
+      else:                                     return Untraced
+  return Untraced
+
+TRACE-GUARD(result):                           -- which variable holds it?
+  x <- result
+  repeat at most 8 times:
+      if x is a variable written in the source: return Variable(x)
+      if x is moved to exactly one local y
+         (through unwrap, expect, ?, a pattern): x <- y
+      else:                                     return Temporary
+  return Temporary
+```
+
+A lock is therefore identified by its **declaration**: one `static`, or
+one field of one struct type. Two instances of a struct share the
+identity of the field. That is the usual abstraction for static
+lock-order checking (Engler and Ashcraft, 2003,
+[doi:10.1145/945445.945468](https://doi.org/10.1145/945445.945468)); it
+is also why a finding is a candidate and not a proof.
+
+Each emitted acquisition is one 80-byte row in an extension frame with
+tag `0x800F`. Every body also gets one ledger frame, tag `0x8010`, with
+the number of candidates, emitted and excluded calls.
+
+| Bytes | Field | Meaning |
+|---|---|---|
+| 0–3 | body | the function, closure or async body containing the call |
+| 4–7 | basic block | the block whose terminator is the call |
+| 8–11 | source | the source file (always the one file) |
+| 12 | mode | 1 exclusive, 2 shared |
+| 13 | primitive | 1 `Mutex`, 2 `RwLock` |
+| 14 | lock kind | 1 static, 2 field, 3 untraced |
+| 15 | zero | any other value is refused |
+| 16–31 | lock | definition hash of the static or field; zero when untraced |
+| 32–47 | call range | byte range of the acquiring call, receiver included |
+| 48–63 | declared range | byte range of the lock's declared name, or zero when it is declared outside the file or untraced |
+| 64–79 | guard range | byte range of the guard variable's name in its binding, or zero for a temporary |
+
+A fact file written before these frames existed has neither tag. It is
+still accepted, and `RustUseFacts::locks_reported()` is `false` for it,
+which is different from "reported, and there were none".
+
+### Attaching an acquisition to the graph
+
+`join_lock_acquisitions` pairs each acquisition with four nodes, each by
+an exact byte range:
+
+| Node | Found by |
+|---|---|
+| the acquiring call | the call node whose range is the call range |
+| the **process** | the innermost function, method or closure node containing the call |
+| the lock | the identifier node at the declared range |
+| the guard | the identifier node at the guard range |
+
+An acquisition with no call node or no enclosing function is listed in
+`LockJoin::compiler_only()` and takes no further part. The lock and the
+guard are optional: an untraced lock has no node, and neither has a
+temporary guard.
+
+### From guards to holds
+
+Write `a` for the byte at which the acquiring call ends,
+`M` for the start bytes of the statements that move the whole guard
+variable away (`drop(guard)`, `return guard`, passing it to a function),
+and `D` for the end bytes of the places where the compiler drops the
+guard on a path that does not unwind. Only positions at or after `a`
+count. The hold is the half-open byte interval from `a` to `r`, where
+
+```math
+r \;=\;
+\begin{cases}
+\min M & \text{if } M \neq \emptyset \\
+\max D & \text{if } M = \emptyset \text{ and } D \neq \emptyset \\
+a & \text{otherwise (a temporary guard, or nothing recorded)}
+\end{cases}
+```
+
+The two cases differ for a reason. After the **first move** some path no
+longer holds the lock here, so claiming it is held beyond that point
+would invent an ordering. Without a move, some path holds the lock until
+the **last drop** (an early `return` drops the guard earlier on its own
+path only), so ending the hold sooner would miss an ordering.
+
+A temporary guard, as in `*LEFT.lock().unwrap() += 1;`, holds nothing
+past its call. In fact the temporary lives to the end of its statement;
+the row has no variable to follow, so the rest of that statement is not
+covered (see [the limits](#what-this-family-does-not-carry-2)).
+
+### Ordering the steps of a function
+
+For each process the holds and calls become one list of **steps**:
+`Acquire` at `a`, `Release` at `r`, and `Call` at the start of each call
+that the compiler resolved to exactly one function or closure of the
+file. The list is sorted by byte position. At one position the order is:
+releases of locks acquired earlier, then acquires and calls, then the
+release of a lock acquired at that same position. Two properties follow,
+and both are proved in the model:
+
+- a hold's acquire precedes its own release;
+- a lock released at the position where another is acquired is not held
+  together with it.
+
+`lock_order_deadlocks` then builds the **lock-order graph**. Its
+vertices are locks. There is an edge `` $`A \to B`$ `` when some process
+acquires `B` while it holds `A`, either directly or inside a function it
+calls while holding `A`. A finding is reported for each strongly
+connected set of locks, meaning a set in which every lock reaches every
+other along edges, that has at least one edge with an exclusive
+acquisition:
+
+```math
+\text{finding}(C) \iff
+C \text{ is a strongly connected component with an edge, and }
+\exists\,(A \to B) \in C:\ \text{mode}(A) = \text{exclusive} \ \lor\ \text{mode}(B) = \text{exclusive}
+```
+
+A cycle made only of shared acquisitions is not reported, because
+readers do not exclude each other. The solver is the one the graph
+analysis already had; [design record 0078](../../design/0078-lock-order-from-supplied-evidence.md)
+describes how it came to accept steps from outside the graph.
+
+An acquisition whose lock has no node contributes no step. It is listed
+in `LockOrderReport::not_ordered()` with the reason:
+
+| Reason | Meaning |
+|---|---|
+| `UntracedLock` | the driver could not name the lock, for example a `&Mutex<T>` parameter |
+| `LockDeclaredElsewhere` | the lock is a static or field declared outside this file |
+
+### Worked example
+
+`tests/fixtures/rust-facts/locks.rs` has two inversions; its other
+functions are shapes that must stay silent. From syntax alone
+`communication_deadlocks` reports nothing for it. With the facts:
+
+| Functions | What they do | Result |
+|---|---|---|
+| `left_then_right`, `right_then_left` | take two `static` mutexes in opposite orders | **reported**: cycle over `LEFT`, `RIGHT` |
+| `Account::deposit`, `Account::audit` | take two mutex fields in opposite orders | **reported**: cycle over `balance`, `history` |
+| `table_then_index`, `index_then_table` | read two `RwLock`s in opposite orders | silent: all acquisitions are shared |
+| `first_released_then_second`, `second_then_first` | opposite orders, but the first calls `drop(first)` before taking the second | silent: `FIRST` is released before `SECOND` is acquired |
+| `bump_left` | a temporary guard | silent: one acquire, one release |
+| `try_left` | `try_lock` | silent: excluded by the driver |
+| `reset_table` | `if let Ok(mut table) = TABLE.write()` | silent: one lock |
+| `close` | calls `Door::lock`, a user method | silent: not a candidate; it is a call step |
+| `through_parameter` | locks a `&Mutex<u32>` parameter | silent, and listed as `UntracedLock` |
+
+`examples/rust_facts_lock_order.rs` prints:
+
+```text
+from syntax alone: 0 findings
+21 acquisitions attached, 0 not
+lock-order cycle over ["LEFT", "RIGHT"]
+  in `pub fn left_then_right() -> u32 {`: `RIGHT.lock()` is taken while `LEFT.lock()` is held
+  in `pub fn right_then_left() -> u32 {`: `LEFT.lock()` is taken while `RIGHT.lock()` is held
+lock-order cycle over ["balance", "history"]
+  in `pub fn deposit(&self, amount: u64) {`: `self.history.lock()` is taken while `self.balance.lock()` is held
+  in `pub fn audit(&self) -> u64 {`: `self.balance.lock()` is taken while `self.history.lock()` is held
+not ordered (UntracedLock): `lock.lock()`
+the guard `left` of `LEFT.lock()` is held across an await
+```
+
+The calls it makes:
+
+```rust
+use libcpg::rustfacts::{
+    join_call_resolutions, join_lock_acquisitions, lock_order_with_facts, JoinRefusal,
+    LockOrderReport, RustUseFacts,
+};
+use libcpg::CodePropertyGraph;
+
+fn lock_order(cpg: &CodePropertyGraph, facts: &RustUseFacts) -> Result<LockOrderReport, JoinRefusal> {
+    let locks = join_lock_acquisitions(cpg, facts)?;
+    let calls = join_call_resolutions(cpg, facts)?;
+    lock_order_with_facts(cpg, facts, &locks, &calls)
+}
+```
+
+Unlike the refinements above, this consumer **adds** findings. They are
+returned in a `LockOrderReport` that names its compilation; nothing is
+written to the graph, and `communication_deadlocks` returns what it
+returned before.
+
+### A guard held across an await
+
+While an async body is suspended at an `.await`, a `std::sync` guard it
+holds stays locked. Every other task that wants the lock blocks its
+whole thread, and if the suspended body needs one of those threads to be
+resumed, nothing proceeds. `guards_stored_across_suspensions` lists such
+guards. A guard is listed at a suspension when both hold:
+
+```math
+\text{stored}(g, s) \ \land\ a \le s < r
+```
+
+where `` $`\text{stored}(g, s)`$ `` says the compiler lays the guard
+variable out in the future's state at suspension `` $`s`$ ``
+([what an await keeps](#what-an-await-keeps)), and `` $`a`$ `` and
+`` $`r`$ `` bound the hold as above. Both are needed: the compiler also
+stores a variable whose value was moved away before the await, and a
+byte position alone does not say which variables the state keeps.
+
+In the fixture, `held_across_await` is listed and
+`released_before_await`, whose guard lives in an inner block that ends
+before the await, is not.
+
+### What this family does not carry
+
+- **Other lock libraries.** Only `std::sync::Mutex` and `RwLock`. A
+  `tokio` or `parking_lot` lock is not a candidate.
+- **Locks in local variables and parameters.** They are reported as
+  untraced and are never ordered.
+- **Which instance.** Two values of one struct type share the identity
+  of a field, so taking `a.left` then `b.left` looks like re-locking.
+- **`try_lock`, `Condvar`, and re-locking a lock already held.** Not
+  reported.
+- **The rest of the statement of a temporary guard.** In
+  `f(LEFT.lock().unwrap().clone(), RIGHT.lock().unwrap().clone())` both
+  temporaries live to the end of the statement; the order between them
+  is not seen.
+- **A guard that is moved and still held.** A hold ends at the first
+  move of the guard variable, so a guard passed to another function or
+  stored in a struct is treated as released there.
+- **Paths.** Steps are ordered by byte position, not along control
+  flow. Code that is written earlier but runs later, such as the top of
+  a loop on its next iteration, is not seen as running under a lock
+  taken further down.
+- **Which functions run concurrently.** Any two functions are assumed
+  able to; a candidate between two functions that never overlap is a
+  false positive.
+- **Locks declared in another file.** Listed as `LockDeclaredElsewhere`.
+
 ## How completely a file was joined
 
 Every join attaches the facts it can to graph nodes and lists the rest as
@@ -1548,6 +1856,13 @@ on the strength of a missing fact.
 | `analyze_effects` | a call enters the one function of the file that has its name, and no function when two have it | [the compiler's resolution of the call](#summaries-over-the-compiler-resolved-call-graph); both summaries are returned |
 | `analyze_missing_authz` | two calls are the same check only if their callees are spelled alike | [a condition of the same shape, once calls are named by their resolved definitions, on whose true branch the site lies](#an-authorization-check-reached-through-another-receiver) |
 
+One consumer has a different shape. On Rust the lock-order analysis has
+no syntactic findings to split, so
+[`lock_order_with_facts`](#which-locks-are-taken-and-in-what-order)
+builds its input from the facts and **adds** findings. They are returned
+in a report that names its compilation, and the graph and the syntactic
+result are left as they were.
+
 ## Use
 
 The calls below are the ones `examples/rust_facts_refine.rs` makes; that
@@ -1647,6 +1962,9 @@ written statement of the invariant.
 | [`RustFactsCallJoin.v`](../../../formal/rocq/RustFactsCallJoin.v) | G0–G5: each call gets exactly its own candidates, an exact call is one definition or elsewhere, a list is complete only when flagged and fully located, the located definition is the smallest containing one, only a definite answer is reported as not `Send` | `src/rustfacts/resolution_tests.rs` |
 | [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
 | [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
+| [`RustFactsLockWire.v`](../../../formal/rocq/RustFactsLockWire.v) | A0–A6: the lock-acquisition row layout and acceptance rule; a traced lock has a definition hash and an untraced one has none; a file without lock frames decodes as not reported; one ledger per body | `rust-facts/wire/tests/locks.rs` |
+| [`RustFactsLocks.v`](../../../formal/rocq/RustFactsLocks.v) | R0–R4: only an inherent method of `Mutex` or `RwLock` is a candidate, `lock` and `write` are exclusive and `read` is shared, the lock and the guard are traced within the step bound, every emitted row obeys the wire rule | `rust-facts/driver/tests/locks.rs` |
+| [`RustFactsLockOrder.v`](../../../formal/rocq/RustFactsLockOrder.v) | O0–O6: admission agrees with the wire, a hold ends at the first move or else the last drop, an acquire precedes its own release, a lock released where another is acquired is not held with it, only a lock that is a graph node is ordered, a guard is held at a suspension only when stored inside its hold, other text is refused | `src/rustfacts/locks_tests.rs` |
 | [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
 | [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z7: nothing is added and order is kept, a finding is set aside only when every witness of every expected guard is covered, a guard with an uncomparable node or no resolved call is never covered, without a guard at the site nothing is covered, more guards at the site never uncover a guard, a finding that expects no guard remains, a covered guard has exactly the shape of a guard at the site, a parameter is proved only when every condition holds | `src/rustfacts/authz_tests.rs` |
 | [`RustFactsCancellation.v`](../../../formal/rocq/RustFactsCancellation.v) | Y0–Y4: every row has a stored fact and a type fact in the suspending body, a type that needs no drop is never listed, without stored or type facts nothing is listed, every stored variable that may need drop is listed, another fact never removes a row | `src/rustfacts/cancellation_tests.rs` |
@@ -1663,6 +1981,7 @@ that the false finding disappears while the genuine move is unchanged.
 scripts/verify-rust-facts-formal.sh
 cargo test --locked --features rust-facts,lang-rust --lib rustfacts
 cargo run --locked --example rust_facts_refine --features rust-facts,lang-rust
+cargo run --locked --example rust_facts_lock_order --features rust-facts,lang-rust
 ```
 
 The script fails if a model declaration depends on an assumption or if an
@@ -1682,7 +2001,7 @@ scripts/verify-rust-facts.sh --driver   # also the compiler driver (needs nightl
 | `wire-test`, `wire-clippy` | the compiler-free wire crate on stable Rust | the wire and receipt codecs accept and refuse what their models say |
 | `formal` | `scripts/verify-rust-facts-formal.sh` | every Rocq model compiles with no assumptions, is re-checked by `coqchk`, and each of its invariants has a same-named property test and a production anchor |
 | `feature-test` | `cargo test --features rust-facts,lang-rust --lib rustfacts` | ingestion, the joins, the refinement and the control summary hold on generated inputs and on fact files published by the real driver |
-| `example` | `examples/rust_facts_refine.rs` | the worked example runs end to end |
+| `example`, `example-pipeline`, `example-lock-order` | `examples/rust_facts_refine.rs`, `rust_facts_pipeline.rs`, `rust_facts_lock_order.rs` | the worked examples run end to end |
 | `driver-test`, `driver-clippy` | the driver suite on its pinned compiler | the producer still emits what the wire contract describes |
 
 The `feature-test` step includes the facts side of the
@@ -1699,7 +2018,7 @@ Build output goes to `target/verification/rust-facts` (override with
 |---|---|
 | Wire and receipt formats | [`rust-facts/wire`](../../../rust-facts/wire/README.md) |
 | Compiler driver | [`rust-facts/driver`](../../../rust-facts/driver/README.md) |
-| libcpg side (ingest, join, refine, control, call resolution, loans, reconciliation report) | `src/rustfacts/` |
+| libcpg side (ingest, join, refine, control, call resolution, loans, lock order, reconciliation report) | `src/rustfacts/` |
 | Formal models | `formal/rocq/RustFacts*.v` |
 | Real driver output used in tests | `tests/fixtures/rust-facts/` |
 | Which analyses benefit | [consumer map](consumer-map.md) |

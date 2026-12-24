@@ -1171,10 +1171,24 @@ text and the facts. libcpg **ingests** a fact file only for the exact
 source text and driver digest the caller supplies, **joins** each fact
 to the graph node with exactly its byte range, and **refines** a
 syntactic analysis by setting aside the findings an attached fact
-contradicts. A fact never adds a finding, and a missing fact changes
-nothing. Facts hold for one **compilation**: one compiler, target and
+contradicts. A refinement never adds a finding, and a missing fact
+changes nothing; the lock-order report below is the one consumer that
+adds findings, and it returns them separately. Facts hold for one **compilation**: one compiler, target and
 configuration. See
 [`components/rust-facts/README.md`](components/rust-facts/README.md).
+
+### Lock acquisition / Guard / Hold / Lock-order inversion
+
+A **lock acquisition** is a call that waits for a lock and returns
+holding it; for Rust compiler facts, `Mutex::lock`, `RwLock::read` or
+`RwLock::write` of the standard library. It is **exclusive** or
+**shared**. The **guard** is the value the call returns; the lock is
+released when the guard is dropped. The **hold** is the stretch of
+source text from the end of the acquiring call to the first move of the
+guard variable, or else its last drop. A **lock-order inversion** is two
+functions taking the same two locks in opposite orders, which can
+deadlock. See
+[`components/rust-facts/README.md`](components/rust-facts/README.md#which-locks-are-taken-and-in-what-order).
 
 ### Differential control
 

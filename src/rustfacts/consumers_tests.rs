@@ -1,6 +1,8 @@
 //! Negative controls for the consumer map
-//! (`docs/components/rust-facts/consumer-map.md`): analyses the map
-//! records as having nothing on Rust for compiler facts to change.
+//! (`docs/components/rust-facts/consumer-map.md`): the syntactic
+//! concurrency analyses find nothing on a Rust graph. Lock order is
+//! found from compiler facts instead (`locks.rs`), without changing
+//! what these analyses return.
 
 #[cfg(feature = "lang-rust")]
 mod with_parser {

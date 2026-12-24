@@ -447,3 +447,31 @@ excluded (`classify_stored`, N5).
 every loan, the variables each await keeps, the per-body counts, and that
 a file with a borrow error yields no facts. Formal model:
 `formal/rocq/RustFactsLoans.v` (N0 to N6).
+
+**Locks.** After the variable types of a body are recorded, the scanner
+looks at every call terminator (`record_locks` in `src/locks.rs`). A call
+is a candidate when its callee is an inherent method of the standard
+library's `Mutex` or `RwLock`, found through the compiler's diagnostic
+items and `tcx.inherent_impls`, never by the text of a path.
+
+```text
+callee                               call is user text   reported as
+Mutex::lock, RwLock::write           yes                 exclusive
+RwLock::read                         yes                 shared
+any other inherent method            any                 excluded
+lock, read, write                    no                  excluded
+anything else                        any                 not a candidate
+```
+
+For an emitted call, `trace_resource` walks back from the receiver
+through at most `TRACE_CAP = 8` locals that are assigned exactly once,
+to a `static` or to the last struct-field projection, and otherwise
+reports the lock as untraced. `trace_guard` walks forward from the
+call's result through at most 8 single moves to a variable written in
+the source, and otherwise reports a temporary. The pass emits at most
+4,096 lock rows per file; exceeding the limit is a resource-limit error.
+
+`tests/locks.rs` pins, for `tests/fixtures/locks.rs`, the mode,
+primitive, lock and guard of all 21 acquisitions, that `try_lock` is
+counted as excluded, and that a user method named `lock` is not a
+candidate. Formal model: `formal/rocq/RustFactsLocks.v` (R0 to R4).

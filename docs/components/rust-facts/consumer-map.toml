@@ -73,11 +73,10 @@ change = "end-of-life transitions come from compiler drop points instead of lexi
 
 [[consumer]]
 api = "communication_deadlocks"
-facts = "trait resolution plus drop and storage"
-status = "negative"
-entry = "rustfacts::join_call_resolutions"
-change = "none today"
-reason = "no Rust frontend sets the lock and spawn labels this analysis reads, so it reports nothing on a Rust graph and there is no finding to refute (test the_concurrency_analyses_report_nothing_on_rust); the joined facts are the input a labelling adapter would need"
+facts = "lock acquisitions; trait resolution; drop and storage; stored variables"
+status = "implemented"
+entry = "rustfacts::lock_order_with_facts"
+change = "lock-order inversions over std::sync locks held in statics and struct fields are reported from compiler facts, where the analysis alone reports nothing on a Rust graph; rustfacts::guards_stored_across_suspensions lists guards kept across an await; the graph and the syntactic result are unchanged"
 
 [[consumer]]
 api = "may_happen_in_parallel"
@@ -85,7 +84,7 @@ facts = "coroutine: suspension points"
 status = "negative"
 entry = "rustfacts::join_suspensions"
 change = "none today"
-reason = "no Rust frontend sets the lock and spawn labels this analysis reads, so it reports nothing on a Rust graph and there is no finding to refute (test the_concurrency_analyses_report_nothing_on_rust); the joined facts are the input a labelling adapter would need"
+reason = "it needs to know which functions are started as threads or tasks; a spawn is a call to a function outside the file, which a call fact reports without a name, so no fact identifies a spawn (test the_concurrency_analyses_report_nothing_on_rust)"
 
 [[consumer]]
 api = "atomicity_candidates"
@@ -93,4 +92,4 @@ facts = "coroutine plus drop and storage; loans"
 status = "negative"
 entry = "rustfacts::join_stored_variables"
 change = "none today"
-reason = "no Rust frontend sets the lock and spawn labels this analysis reads, so it reports nothing on a Rust graph and there is no finding to refute (test the_concurrency_analyses_report_nothing_on_rust); the joined facts are the input a labelling adapter would need"
+reason = "it takes the may-happen-in-parallel result as input, which is empty on Rust (test the_concurrency_analyses_report_nothing_on_rust)"

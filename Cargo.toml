@@ -282,6 +282,10 @@ required-features = ["rust-facts", "lang-rust"]
 name = "rust_facts_pipeline"
 required-features = ["rust-facts", "lang-rust"]
 
+[[example]]
+name = "rust_facts_lock_order"
+required-features = ["rust-facts", "lang-rust"]
+
 [[bench]]
 name = "scc_analysis"
 harness = false

@@ -11,10 +11,11 @@ libcpg item, so the map cannot drift from the code silently.
 
 ## Terms
 
-- **Fact family**: one kind of compiler fact the driver publishes. Three
-  exist: **site** facts (a use of a local is a Copy or a Move), **control**
-  facts (basic blocks and how each ends), and **place-use** facts (a use
-  through a field path, and borrows).
+- **Fact family**: one kind of compiler fact the driver publishes, such
+  as **site** facts (a use of a local is a Copy or a Move), **control**
+  facts (basic blocks and how each ends), **place-use** facts (a use
+  through a field path, and borrows), call resolutions, loans and lock
+  acquisitions. The [overview](README.md) describes each.
 - **Consumer**: an existing analysis whose result a fact family can change.
 - **Sharpen**: remove a finding the compiler contradicts, or replace an
   assumption with an observed fact. A consumer never gains authority beyond
@@ -33,8 +34,8 @@ libcpg item, so the map cannot drift from the code silently.
 | `analyze_missing_authz` | trait resolution | implemented (`rustfacts::refine_authz_with_resolutions`) | a missing-check finding is set aside when its site lies on the true branch of a condition that has exactly the shape of the guard its peers carry once each resolved call is named by its definition, for example the same method called through another receiver; a negated, weakened, discarded or different check, and a site on the `else` branch, stay reported |
 | `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
 | `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
-| `communication_deadlocks` | trait resolution, drop and storage | negative: reports nothing on Rust | none today; see [Analyses with nothing to refine on Rust](#analyses-with-nothing-to-refine-on-rust) |
-| `may_happen_in_parallel` | coroutine: suspension points | negative: reports nothing on Rust | none today; see the same section |
+| `communication_deadlocks` | lock acquisitions, trait resolution, drop and storage, stored variables | implemented (`rustfacts::lock_order_with_facts`, `rustfacts::guards_stored_across_suspensions`) | lock-order inversions over `std::sync` locks held in statics and struct fields are reported, where the analysis alone reports nothing on Rust; a guard kept across an `.await` is listed. See [Lock order from compiler facts](#lock-order-from-compiler-facts) |
+| `may_happen_in_parallel` | coroutine: suspension points | negative: reports nothing on Rust | none today; see [Analyses with nothing to refine on Rust](#analyses-with-nothing-to-refine-on-rust) |
 | `atomicity_candidates` | coroutine, drop and storage, loans | negative: reports nothing on Rust | none today; see the same section. The facts themselves are joined (`rustfacts::join_stored_variables`, `rustfacts::variables_in_scope_across_suspensions`) |
 
 "Facts available" means libcpg ingests and joins the facts, and a caller can
@@ -53,7 +54,9 @@ prove:
 3. **Removal needs a matching fact.** A finding is removed only when a
    matched fact contradicts the assumption it rests on.
 4. **Addition is labelled.** A result that exists only because of a fact is
-   reported as compiler-derived for that build.
+   reported as compiler-derived for that build. The lock-order report is
+   the one consumer that adds findings; it returns them in a
+   `LockOrderReport` that carries its compilation.
 5. **Missing means unchanged.** An absent, unmatched, ambiguous or stale fact
    changes nothing.
 6. **Nothing is written back.** A refined result is tagged with its
@@ -61,11 +64,12 @@ prove:
 
 ## Analyses with nothing to refine on Rust
 
-Three concurrency analyses were listed earlier as consumers of call
-resolution and suspension facts: `communication_deadlocks`,
-`may_happen_in_parallel` and `atomicity_candidates`. They are recorded as
-**negative**, because on a graph built from Rust source they report
-nothing at all, so there is no finding for a compiler fact to remove.
+Two concurrency analyses are recorded as **negative**:
+`may_happen_in_parallel` and `atomicity_candidates`. On a graph built
+from Rust source they report nothing at all, so there is no finding for a
+compiler fact to remove. `communication_deadlocks` was in this list too;
+its lock-order half now has [a consumer](#lock-order-from-compiler-facts)
+that builds the missing input from facts.
 
 The cause is in how these analyses find their inputs. They do not look at
 names. They read two labels on graph nodes: a **lock label** (this call
@@ -76,28 +80,52 @@ frontend sets lock labels; design record
 locks by name and leaves it to an adapter that knows the API. The test
 `the_concurrency_analyses_report_nothing_on_rust` builds a Rust file with
 a real lock-order inversion, a spawned thread and a lock taken in an async
-body, and all three analyses return an empty result.
+body, and all three analyses return an empty result. That test still
+holds: the syntactic analyses are unchanged.
 
-Two consequences:
+Why the two remaining analyses stay negative, and why three related
+questions are not taken up either:
 
-- A user method merely named `lock` cannot produce a false lock-order
-  edge, so there is no such false positive to remove.
-- The real inversion in that file is not reported either. That is a gap
-  in the Rust frontend, not in the facts.
+| Question | What it would need | Why the facts do not supply it |
+|---|---|---|
+| which statements may run at the same time (`may_happen_in_parallel`) | which functions are started as threads or tasks, and from where | a spawn is a call to a function outside the file (`std::thread::spawn`, an executor's `spawn`). A call fact says "elsewhere" and carries no name, so a spawn cannot be told from any other external call. It needs its own fact family, and with one dependency-free file per compilation the executor is never in view |
+| non-atomic check-then-act (`atomicity_candidates`) | the answer to the row above, plus lock regions | it takes the may-happen-in-parallel result as input; with that empty it has nothing to examine |
+| data races | the first row, plus which places two threads share | safe Rust already rejects them at compile time through `Send` and `Sync`; what remains is in `unsafe` code and needs a pointer analysis libcpg does not have for Rust |
+| deadlocks between channel endpoints | the identity of each channel | a `std::sync::mpsc` endpoint is a value in a local or a parameter, moved into a thread. Locks in locals are untraced for the same reason; identity there needs alias analysis |
+| misuse of atomic orderings | a memory-model analysis | libcpg has none to refine, and no fact family describes one |
 
-What the facts offer an adapter that sets those labels:
+Each of these is a new analysis or a new fact family of its own, not a
+refinement of an existing result.
 
-| Need of the adapter | Fact that answers it |
+## Lock order from compiler facts
+
+`communication_deadlocks` has two halves: channel waits and lock order.
+The lock-order half reads lock labels on call nodes, and no Rust frontend
+sets them. [Design record 0037](../../design/0037-typed-deadlock-witnesses.md)
+rejects labelling locks by name, for a good reason: a method named `lock`
+may be anything, and a label cannot say which lock a call takes or when
+a guard releases it.
+
+The compiler knows all three. So the lock-order solver was opened to
+evidence supplied from outside the graph
+([design record 0078](../../design/0078-lock-order-from-supplied-evidence.md)),
+and a fact family reports each acquisition of a `std::sync::Mutex` or
+`RwLock`.
+
+| Need | Fact that answers it |
 |---|---|
-| is this `lock` call a user method written in this file | `ResolutionJoin`: the call's target is a node of the file |
-| do two calls reach the same definition | equal resolved definition hashes |
-| where does a guard's life end | the variable's drop points (`join_variable_lifetimes`) |
-| where can an async body be interleaved | suspension points (`join_suspensions`) |
+| is this call a lock acquisition | the call resolves to an inherent method of the standard library's `Mutex` or `RwLock`; a user method named `lock` is not reported |
+| which lock | the definition of the static or struct field behind the receiver |
+| until when is it held | the first move of the guard variable, else its last drop |
+| what else runs under it | calls the compiler resolved to one function of the file |
+| is the guard kept across an await | the variables the compiler stores at each suspension |
 
-One limit applies to the first row. A fact identifies a definition by a
-hash and by whether it is written in the file. It carries no name or
-path, so it cannot say that a definition outside the file is
-`std::sync::Mutex::lock`.
+The consumer does not write labels into the graph. It hands the steps to
+`lock_order_deadlocks` and returns a `LockOrderReport` for one
+compilation, so the result of `communication_deadlocks` on the graph is
+the same with and without facts. The full description, with the worked
+example and the limits, is in
+[Which locks are taken, and in what order](README.md#which-locks-are-taken-and-in-what-order).
 
 ## Recursive queries without a pushdown system
 

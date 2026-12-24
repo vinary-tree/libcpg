@@ -108,7 +108,10 @@ executable, and the absolute path the source had when compiled.
 | the file is larger than the budget | ingest refuses | raise the budget deliberately |
 
 In every case the syntactic analyses still run and report what they
-would have reported without facts. Facts never add a finding.
+would have reported without facts. A refinement only sets findings
+aside. The one consumer that adds findings, the
+[lock-order report](README.md#which-locks-are-taken-and-in-what-order),
+returns them separately and says when a fact file does not report locks.
 
 ## Where each fact comes from in the compiler
 
@@ -144,16 +147,19 @@ Recorded on 2026-12-24 for the tree this page is committed with.
 |---|---|---|
 | whole repository | `scripts/verify.sh` | every gate passes |
 | component | `scripts/verify-rust-facts.sh` | wire tests and lint, formal gate, feature tests, both examples pass |
-| formal models | `scripts/verify-rust-facts-formal.sh` | 23 Rocq models, 145 invariants, no assumptions; each invariant has a same-named property test |
-| feature tests | `cargo test --features rust-facts,lang-rust --lib rustfacts` | 166 pass |
+| formal models | `scripts/verify-rust-facts-formal.sh` | 26 Rocq models, 169 invariants, no assumptions; each invariant has a same-named property test |
+| feature tests | `cargo test --features rust-facts,lang-rust --lib rustfacts` | 178 pass |
+| driver | `scripts/verify-rust-facts.sh --driver` (pinned `nightly-2026-09-03`) | every test binary of the driver passes; lint clean |
 | differential controls | `scripts/rust_facts_controls.py all` | rustc, CodeQL, Prusti and Miri: no disagreement |
 | control self-tests | `scripts/rust_facts_controls.py --self-test all` | each of the four contradicts a planted wrong fact |
 | scale | `rustfacts::scale_tests`, `benches/rust_facts.rs` | 64 KiB stack; ingest and joins 1.65 ms for 123 bodies |
 | tampering | `rustfacts::tamper_tests` | every single-bit change of a fact file refused |
 
-The driver and wire crates were not changed by the work recorded here;
-the driver's own suite last ran, and passed, when they last changed. It
-needs the pinned compiler: `scripts/verify-rust-facts.sh --driver`.
+The driver and wire crates changed in this release: both gained the
+lock-acquisition rows. All twelve fixture fact files were published
+again by the new driver executable. A fact file from the previous driver
+is still accepted and reads as not reporting locks
+(`a_fact_file_published_before_lock_facts_says_nothing_about_locks`).
 
 Related pages: [differential controls](controls.md),
 [performance](performance.md),
@@ -165,9 +171,15 @@ Related pages: [differential controls](controls.md),
 - **One file at a time.** The driver compiles one dependency-free file.
   Multi-file crates, crates with dependencies, and files with `derive`
   get no facts. This is the largest practical limit for a consumer.
-- **Lock and atomicity analyses gained nothing.** The consumer map
-  records this as a negative result: on Rust the graph labels no lock or
-  spawn for facts to refine.
+- **Lock ordering covers `std::sync` locks in statics and struct
+  fields.** Other lock libraries, locks in locals and parameters, and
+  the cases listed under
+  [its limits](README.md#what-this-family-does-not-carry-2) are not
+  ordered.
+- **May-happen-in-parallel and atomicity gained nothing.** No fact says
+  which functions are started as threads or tasks; the
+  [consumer map](consumer-map.md#analyses-with-nothing-to-refine-on-rust)
+  gives the reasons.
 - **Only effect summaries are solved over the compiler's calls.** Taint,
   null-flow, heap and exception summaries can take the same override map
   but have no entry point here.

@@ -32,8 +32,9 @@ It owns no parser, scheduler, or graph mutation.
 The lock-order flow has two stages. `communication_deadlocks` first turns
 graph labels into `LockEvidence`, then gives it to `lock_order_deadlocks`.
 An adapter that knows a locking API from another source, such as
-[Rust compiler facts](../rust-facts/README.md), builds the evidence
-itself and calls the second stage directly.
+[Rust compiler facts](../rust-facts/README.md#which-locks-are-taken-and-in-what-order),
+builds the evidence itself and calls the second stage directly. For Rust
+that adapter is `rustfacts::lock_order_with_facts`.
 
 Both flows end in `GraphProjection::External` and `projection_sccs`. The module
 does not duplicate Tarjan SCC logic. Internal ordered maps select stable
