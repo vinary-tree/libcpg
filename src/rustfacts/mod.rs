@@ -41,6 +41,7 @@ mod control;
 mod join;
 mod lifetimes;
 mod loans;
+mod locks;
 mod receivers;
 mod reconcile;
 mod refine;
@@ -84,6 +85,12 @@ pub use loans::{
     not_send_stored_across_suspensions, place_stored, split_by_different_fields,
     split_by_ended_loans, split_conflicts, LoanFact, LoanJoin, LoanKind, StoredAcrossSuspension,
     StoredJoin, StoredVariableFact,
+};
+pub use locks::{
+    admit_lock, guard_is_held_at, guards_stored_across_suspensions, hold_end, hold_of,
+    join_lock_acquisitions, lock_evidence_from_facts, lock_order_with_facts, ordered_steps,
+    place_lock, GuardAcrossSuspension, LockAcquisitionFact, LockCall, LockHold, LockJoin,
+    LockNotOrdered, LockOrderReport, LockPrimitive, LockResourceFact, LockResourceKind, LockSite,
 };
 pub use receivers::{borrowed_receiver_refutes, split_by_borrowed_receivers, split_moves};
 pub use reconcile::{
@@ -131,6 +138,8 @@ mod join_tests;
 mod lifetimes_tests;
 #[cfg(test)]
 mod loans_tests;
+#[cfg(test)]
+mod locks_tests;
 #[cfg(test)]
 mod receivers_tests;
 #[cfg(test)]

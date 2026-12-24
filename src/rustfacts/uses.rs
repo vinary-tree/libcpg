@@ -31,10 +31,11 @@ use crate::analysis::{
 use crate::graph::{CodePropertyGraph, CpgNodeKind, NodeId, PlaceCapabilityEdgeKind};
 
 use super::{
-    admit_call, admit_candidate, admit_capture, admit_loan, admit_local_type, admit_place_event,
-    admit_stored, admit_suspension, candidate_offsets, match_by_unique_key, refine_with_copy_facts,
-    CallCandidateFact, CallResolutionFact, CaptureFact, FactUnit, JoinRefusal, LoanFact,
-    LocalTypeFact, PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin,
+    admit_call, admit_candidate, admit_capture, admit_loan, admit_local_type, admit_lock,
+    admit_place_event, admit_site, admit_stored, admit_suspension, candidate_offsets,
+    match_by_unique_key, refine_with_copy_facts, CallCandidateFact, CallResolutionFact,
+    CaptureFact, FactUnit, JoinRefusal, LoanFact, LocalTypeFact, LockAcquisitionFact,
+    PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteFact, SiteJoin,
     SiteRelation, StoredVariableFact, SuspensionFact,
 };
 
@@ -134,6 +135,9 @@ pub struct RustUseFacts {
     local_types: Vec<LocalTypeFact>,
     loans: Vec<LoanFact>,
     stored_variables: Vec<StoredVariableFact>,
+    lock_acquisitions: Vec<LockAcquisitionFact>,
+    locks_reported: bool,
+    variable_transfers: Vec<SiteFact>,
     body_definitions: Vec<[u8; 16]>,
     resolution_excluded: u64,
 }
@@ -222,6 +226,31 @@ impl RustUseFacts {
     #[must_use]
     pub fn stored_variables(&self) -> &[StoredVariableFact] {
         &self.stored_variables
+    }
+
+    /// Every copy and move of a whole variable: the rows of the site
+    /// profile, which a place-use file carries too. [`uses`](Self::uses)
+    /// holds only transfers through a path, so a statement such as
+    /// `drop(guard)` is found here.
+    #[must_use]
+    pub fn variable_transfers(&self) -> &[SiteFact] {
+        &self.variable_transfers
+    }
+
+    /// Every call the compiler resolved to an acquiring method of a
+    /// standard-library lock, ordered by body and basic block. Empty when
+    /// [`locks_reported`](Self::locks_reported) is `false`.
+    #[must_use]
+    pub fn lock_acquisitions(&self) -> &[LockAcquisitionFact] {
+        &self.lock_acquisitions
+    }
+
+    /// Whether the fact file reports locks. A file published before lock
+    /// facts existed does not; its empty list of acquisitions then says
+    /// nothing about the source.
+    #[must_use]
+    pub fn locks_reported(&self) -> bool {
+        self.locks_reported
     }
 
     /// The definition path hash of each body, indexed by body.
@@ -343,6 +372,7 @@ pub fn ingest_published_uses(
         suspensions: suspension_rows,
         resolution: resolution_rows,
         loans: loan_rows,
+        locks: lock_rows,
         ..
     } = events::decode(checked.wire, core::slice::from_ref(&trusted), limits)
         .map_err(RustFactError::Decode)?;
@@ -431,6 +461,23 @@ pub fn ingest_published_uses(
         stored_variables
             .push(admit_stored(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
     }
+    let mut variable_transfers = Vec::new();
+    variable_transfers
+        .try_reserve_exact(artifact.base.sites.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &artifact.base.sites {
+        variable_transfers
+            .push(admit_site(row, source.len(), bodies).map_err(|_| RustFactError::PlaceUseRow)?);
+    }
+    let locks_reported = lock_rows.reported();
+    let mut lock_acquisitions = Vec::new();
+    lock_acquisitions
+        .try_reserve_exact(lock_rows.acquisitions.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &lock_rows.acquisitions {
+        lock_acquisitions
+            .push(admit_lock(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
     let resolution_excluded = resolution_rows
         .ledgers
         .iter()
@@ -465,6 +512,9 @@ pub fn ingest_published_uses(
         local_types,
         loans,
         stored_variables,
+        lock_acquisitions,
+        locks_reported,
+        variable_transfers,
         body_definitions,
         resolution_excluded,
     })

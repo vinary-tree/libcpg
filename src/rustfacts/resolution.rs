@@ -438,7 +438,7 @@ impl ResolutionJoin {
 /// Whether a node can be the site of a call the compiler sees: a call
 /// expression, or an operator, which calls the operator trait's method
 /// when its operands are not primitive.
-fn is_call_site(kind: &CpgNodeKind) -> bool {
+pub(super) fn is_call_site(kind: &CpgNodeKind) -> bool {
     matches!(
         kind,
         CpgNodeKind::Call { .. }

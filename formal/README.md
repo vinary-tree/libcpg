@@ -191,6 +191,34 @@ stored-variable row is accepted exactly when its ranges and flags agree
 (B4). One ledger per body counts both kinds of row (B5), and loan keys and
 stored-variable keys are unique (B6).
 
+[`RustFactsLockWire.v`](rocq/RustFactsLockWire.v) models the
+lock-acquisition frames of the place-use file. Decoding returns exactly
+the encoded rows (A0). A row is accepted exactly when its mode is one its
+primitive has, its lock is either named with an optional declaration
+range or untraced with neither, and its call is a range of the source
+(A1). A mutex is never acquired shared (A2), and a lock is named exactly
+when it is traced (A3). A closing ledger counts every candidate call (A4).
+Rows without ledgers, which is how a file written before these frames
+existed reads, hold no acquisition (A5). Acquisition keys are unique (A6).
+
+[`RustFactsLocks.v`](rocq/RustFactsLocks.v) models the driver's lock
+pass. A candidate call is emitted exactly when its span is user text and
+the compiler resolved it to `Mutex::lock`, `RwLock::write` or
+`RwLock::read` (R0). A lock is named only when fewer aliases than the cap
+lead from the receiver to a `static` or a field (R1), and a longer chain,
+or a cycle, names nothing (R2). The guard variable is the first variable
+the guard is moved into (R3). Every emitted row obeys the wire rules (R4).
+
+[`RustFactsLockOrder.v`](rocq/RustFactsLockOrder.v) models the consumer
+that orders locks from those facts. It admits exactly the rows the wire
+accepts (O0). A hold ends at the first move of the guard, or else at its
+last drop (O1). In the ordered steps every acquire precedes its own
+release (O2), and a lock released where another is acquired is not held
+with it (O3). Only a lock that is a node of the graph is ordered (O4). A
+guard is held at a suspension only when the compiler stores it there and
+the suspension lies inside its hold (O5). Facts of another compilation
+are refused (O6).
+
 [`RustFactsLoans.v`](rocq/RustFactsLoans.v) models the driver's loan pass.
 A loan is excluded exactly when it is a compiler-inserted borrow or its
 expression is not user text (N0). Every point marked live ends a walk from

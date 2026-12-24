@@ -324,8 +324,13 @@ pub(crate) mod with_parser {
         // has no expression to attach that to.
         assert_eq!(texts(&loans.no_node, borrow), ["pair.right"]);
         assert!(loans.not_joinable.is_empty());
-        // Eight families, each reported once.
-        assert_eq!(report.families().len(), 8);
+        // Nine families, each reported once.
+        assert_eq!(report.families().len(), 9);
+        // The fixture takes no lock.
+        let locks = report
+            .family(FactFamily::LockAcquisitions)
+            .expect("the family is reported");
+        assert_eq!((locks.facts, locks.attached()), (0, 0));
         assert_eq!(report.facts(), 26 + 76 + 14 + 17 + 2 + 4 + 6 + 12);
         assert_eq!(report.attached(), 6 + 75 + 9 + 16 + 1 + 3 + 6 + 11);
     }

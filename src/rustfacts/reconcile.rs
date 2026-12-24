@@ -18,6 +18,7 @@
 
 use super::closures::{checked_source, nodes_with_ranges};
 use super::loans::{join_loans, join_stored_variables};
+use super::locks::join_lock_acquisitions;
 use super::{
     join_call_resolutions, join_captures, join_local_types, join_place_uses, join_suspensions,
     join_variable_lifetimes, FactUnit, JoinRefusal, RustUseFacts,
@@ -54,6 +55,10 @@ pub enum FactFamily {
     /// Where each borrow is live ([`join_loans`]). Joined by the range
     /// of the borrow expression.
     Loans,
+    /// Which calls take a standard-library lock
+    /// ([`join_lock_acquisitions`]). Joined by the range of the
+    /// acquiring call. Empty for a fact file that does not report locks.
+    LockAcquisitions,
 }
 
 /// Why a fact is attached to no graph node.
@@ -243,7 +248,7 @@ pub fn reconcile(
         .collect();
     node_ranges.sort_unstable();
     node_ranges.dedup();
-    let mut families = Vec::with_capacity(8);
+    let mut families = Vec::with_capacity(9);
 
     let uses = join_place_uses(cpg, facts)?;
     let ranges: Vec<(usize, usize)> = facts
@@ -354,6 +359,19 @@ pub fn reconcile(
         FactFamily::Loans,
         &ranges,
         loans.compiler_only(),
+        &node_ranges,
+    ));
+
+    let locks = join_lock_acquisitions(cpg, facts)?;
+    let ranges: Vec<(usize, usize)> = facts
+        .lock_acquisitions()
+        .iter()
+        .map(|lock| (lock.call_start, lock.call_end))
+        .collect();
+    families.push(reconcile_family(
+        FactFamily::LockAcquisitions,
+        &ranges,
+        locks.compiler_only(),
         &node_ranges,
     ));
 
