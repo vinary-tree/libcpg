@@ -224,9 +224,12 @@ pub struct ParameterEvidence {
     pub declared_at_the_parameter_start: bool,
     /// The compiler says the parameter's type is `Copy`.
     pub copy: TypeProperty,
-    /// The parameter's written type has no reference, raw pointer or
-    /// lifetime in it.
-    pub passed_by_value: bool,
+    /// The parameter's written type is a primitive scalar (`u32`, `bool`,
+    /// ...) and the file declares nothing else by that name.
+    pub plain_scalar_type: bool,
+    /// The enclosing function's body declares no item, import or macro
+    /// call: nothing in it but variables can bind a name.
+    pub body_declares_only_variables: bool,
 }
 
 /// Whether an identifier is proved to be an immutable, by-value parameter
@@ -237,9 +240,11 @@ pub struct ParameterEvidence {
 /// edges do not see a binding made by a pattern or a closure parameter.
 /// The compiler's list of declared variables does, when it is complete:
 /// with exactly one variable of the name in the function, nothing can
-/// shadow the parameter. A parameter that is not `mut` can be neither
-/// reassigned nor mutably borrowed, and a `Copy` value passed by value
-/// cannot be changed through another path.
+/// shadow the parameter, provided the body holds no item or import
+/// (`const user`, `use X as user`), which bind names without being
+/// variables. A parameter that is not `mut` can be neither reassigned
+/// nor mutably borrowed, and a primitive scalar holds no reference
+/// through which it could change.
 #[must_use]
 pub fn parameter_is_proved(evidence: ParameterEvidence) -> bool {
     evidence.graph_traces_it_to_one_parameter
@@ -247,7 +252,135 @@ pub fn parameter_is_proved(evidence: ParameterEvidence) -> bool {
         && evidence.variables_of_that_name == 1
         && evidence.declared_at_the_parameter_start
         && matches!(evidence.copy, TypeProperty::Holds)
-        && evidence.passed_by_value
+        && evidence.plain_scalar_type
+        && evidence.body_declares_only_variables
+}
+
+/// The primitive scalar types: values that hold no reference.
+const SCALAR_TYPES: [&str; 17] = [
+    "bool", "char", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+    "isize", "f32", "f64", "()",
+];
+
+/// Words that introduce something other than a variable in a block.
+const ITEM_WORDS: [&str; 13] = [
+    "use",
+    "const",
+    "static",
+    "fn",
+    "mod",
+    "extern",
+    "impl",
+    "enum",
+    "struct",
+    "trait",
+    "union",
+    "type",
+    "macro_rules",
+];
+
+/// Words after which a name is being declared as a type.
+const TYPE_DECLARING_WORDS: [&str; 6] = ["type", "struct", "enum", "union", "trait", "as"];
+
+/// Words after which `Name<...>` or `<...>` declares generic parameters.
+const GENERIC_DECLARING_WORDS: [&str; 7] =
+    ["fn", "struct", "enum", "union", "trait", "type", "impl"];
+
+/// Splits Rust text into identifier-like words and single punctuation
+/// characters, dropping white space. Comments and string contents are
+/// not recognised and come out as words too, which can only make a
+/// caller refuse more.
+fn words(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = None;
+    for (index, character) in text.char_indices() {
+        let in_word = character.is_alphanumeric() || character == '_';
+        match (start, in_word) {
+            (None, true) => start = Some(index),
+            (Some(begin), false) => {
+                found.push(&text[begin..index]);
+                start = None;
+            }
+            _ => {}
+        }
+        if !in_word && !character.is_whitespace() {
+            found.push(&text[index..index + character.len_utf8()]);
+        }
+    }
+    if let Some(begin) = start {
+        found.push(&text[begin..]);
+    }
+    found
+}
+
+/// Whether a function body, given as its words, declares nothing but
+/// variables: it has no item or import word and no macro call
+/// (`name!(`, `name![`, `name!{`), which could expand to one.
+#[must_use]
+pub fn body_declares_only_variables(body: &[&str]) -> bool {
+    !body.iter().any(|word| ITEM_WORDS.contains(word))
+        && !body.windows(3).any(|window| {
+            window[1] == "!"
+                && matches!(window[2], "(" | "[" | "{")
+                && window[0]
+                    .chars()
+                    .all(|character| character.is_alphanumeric() || character == '_')
+        })
+}
+
+/// Whether `written` is a primitive scalar type that the file, given as
+/// its words, does not declare as anything else: no `type u32`,
+/// `struct u32`, `use X as u32`, and no generic parameter of that name.
+#[must_use]
+pub fn is_plain_scalar_type(written: &[&str], file: &[&str]) -> bool {
+    let name = match written {
+        [name] => *name,
+        ["(", ")"] => return true,
+        _ => return false,
+    };
+    if !SCALAR_TYPES.contains(&name) {
+        return false;
+    }
+    let declared_as_type = file
+        .windows(2)
+        .any(|pair| pair[1] == name && TYPE_DECLARING_WORDS.contains(&pair[0]));
+    if declared_as_type {
+        return false;
+    }
+    // A generic parameter list follows `impl` directly, or the name
+    // after `fn`, `struct` and the like. Refuse if the scalar's name is
+    // declared in one.
+    for (index, word) in file.iter().enumerate() {
+        if *word != "<" {
+            continue;
+        }
+        let declares = index >= 1 && file[index - 1] == "impl"
+            || index >= 2 && GENERIC_DECLARING_WORDS.contains(&file[index - 2]);
+        if !declares {
+            continue;
+        }
+        let mut depth = 0_usize;
+        for (offset, inner) in file[index..].iter().enumerate() {
+            match *inner {
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                found
+                    if found == name
+                        && depth == 1
+                        && matches!(file[index + offset - 1], "<" | ",") =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 /// A name without the raw-identifier prefix, so `r#user` and `user` are
@@ -296,16 +429,22 @@ fn is_immutable_parameter(
         return false;
     };
     // What is written after the name: `: u32`, `: &mut Session`, ...
-    let passed_by_value = source
+    let plain_scalar_type = source
         .get(declaration.declaration_end..parameter_end)
-        .is_some_and(|written_type| !written_type.contains(['&', '*', '\'']));
+        .and_then(|after_name| after_name.trim_start().strip_prefix(':'))
+        .is_some_and(|written| is_plain_scalar_type(&words(written), &words(source)));
+    let only_variables = source
+        .get(function_start..function_end)
+        .and_then(|function_text| function_text.split_once('{'))
+        .is_some_and(|(_, body)| body_declares_only_variables(&words(body)));
     parameter_is_proved(ParameterEvidence {
         graph_traces_it_to_one_parameter: true,
         unrecorded_candidates: facts.resolution_excluded(),
         variables_of_that_name,
         declared_at_the_parameter_start: declaration.declaration_start == parameter_start,
         copy: declaration.copy,
-        passed_by_value,
+        plain_scalar_type,
+        body_declares_only_variables: only_variables,
     })
 }
 
@@ -328,7 +467,7 @@ fn is_member_name(cpg: &CodePropertyGraph, node: NodeId, name: &str) -> bool {
 /// (`facts`) to decide what an identifier is; every other node as the
 /// syntactic analysis names it.
 ///
-/// `None` when the guard has more than [`MAX_GUARD_NODES`] nodes, names
+/// `None` when the guard has more than 1024 nodes, names
 /// a node the graph does not hold, or the graph carries no source text
 /// to read a literal from.
 #[must_use]

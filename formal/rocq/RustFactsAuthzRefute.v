@@ -189,7 +189,7 @@ Proof.
 Qed.
 
 (** Whether an identifier in a guard is an immutable, by-value parameter
-    is decided from six observations. The graph's definition-use edges
+    is decided from seven observations. The graph's definition-use edges
     do not see a binding made by a pattern or a closure parameter, so the
     compiler's list of declared variables must agree, and that list must
     be complete. *)
@@ -199,7 +199,8 @@ Record parameter_evidence := {
   variables_of_that_name : nat;
   declared_at_the_parameter_start : bool;
   type_is_copy : bool;
-  passed_by_value : bool;
+  plain_scalar_type : bool;
+  body_declares_only_variables : bool;
 }.
 
 Definition parameter_is_proved (evidence : parameter_evidence) : bool :=
@@ -208,13 +209,15 @@ Definition parameter_is_proved (evidence : parameter_evidence) : bool :=
   && Nat.eqb (variables_of_that_name evidence) 1
   && declared_at_the_parameter_start evidence
   && type_is_copy evidence
-  && passed_by_value evidence.
+  && plain_scalar_type evidence
+  && body_declares_only_variables evidence.
 
 (** Z7: a parameter is proved only when the graph traces the identifier
     to one parameter, the variable list is complete, exactly one variable
     has the name (so nothing shadows it), it is bound where the parameter
-    starts (so it is not `mut`), its type is Copy and it is passed by
-    value (so nothing else can change it). *)
+    starts (so it is not `mut`), its type is Copy and a plain scalar (so
+    nothing else can change it), and the body declares only variables
+    (so no item or import binds the name instead). *)
 Theorem a_parameter_is_proved_only_when_every_condition_holds : forall evidence,
   parameter_is_proved evidence = true <->
   graph_traces_it_to_one_parameter evidence = true /\
@@ -222,7 +225,8 @@ Theorem a_parameter_is_proved_only_when_every_condition_holds : forall evidence,
   variables_of_that_name evidence = 1 /\
   declared_at_the_parameter_start evidence = true /\
   type_is_copy evidence = true /\
-  passed_by_value evidence = true.
+  plain_scalar_type evidence = true /\
+  body_declares_only_variables evidence = true.
 Proof.
   intro evidence. unfold parameter_is_proved.
   rewrite !andb_true_iff, !Nat.eqb_eq. tauto.

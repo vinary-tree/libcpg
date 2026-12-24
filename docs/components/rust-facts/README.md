@@ -868,7 +868,8 @@ parameter when all of these hold:
 | the compiler declares exactly one variable called `user` within the enclosing function's text, closures included (`r#user` counts as `user`) | a shadowing pattern, `if let`, match arm or closure parameter |
 | that variable's name is the first thing in the parameter | a `mut` parameter, which can be reassigned or mutably borrowed, and a destructuring pattern |
 | the compiler says its type is `Copy` | `&mut T`, through which the value can change |
-| its written type has no `&`, `*` or lifetime | a shared reference or raw pointer to something that can change |
+| its written type is a primitive scalar (`u32`, `bool`, …) that the file declares as nothing else | a reference, a raw pointer, or a type alias or generic parameter that hides one |
+| the function's body has no item, import or macro call | `const user`, `use X as user`, or a macro that expands to one, each of which binds a name without being a variable |
 
 Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. A site **runs
 when `$`g`$` holds** when `$`g`$` is the condition of an `if` or a
@@ -952,10 +953,11 @@ What the rule does and does not establish:
   together, and the facts do not say where a body lies in the text. Any
   such count therefore disables the parameter proof for the whole file.
   A call inside a macro call (`println!`) is enough.
-- **A `Copy` value type that reaches shared state is not excluded.** A
-  by-value `Copy` struct holding a `'static` reference to an atomic
-  passes the conditions above although the check could read a value that
-  changes.
+- **Only primitive scalar arguments are accepted, in functions without
+  items or macro calls.** A newtype such as `UserId`, and a function
+  that calls `println!`, get no refinement. Both conditions are read
+  from the source text word by word; a comment containing `const` is
+  enough to refuse.
 - **The check itself is not analysed.** A finding set aside is one whose
   site runs under the same check as its peers. It is not proved
   authorised, which is why it is returned with its reason instead of

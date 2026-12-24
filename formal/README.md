@@ -217,8 +217,8 @@ uncover a guard (Z4). A finding that expects no guard always remains
 negated or otherwise different check is not accepted (Z6). An identifier
 is a proved parameter only when the graph traces it to one parameter,
 the compiler's variable list is complete and has exactly one variable of
-that name, bound where the parameter starts, of a `Copy` type passed by
-value (Z7).
+that name, bound where the parameter starts, of a `Copy` plain scalar
+type, in a body that declares only variables (Z7).
 
 [`RustFactsCancellation.v`](rocq/RustFactsCancellation.v) models the list
 of variables dropped when an async body is cancelled at an await. A lemma

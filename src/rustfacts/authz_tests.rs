@@ -163,7 +163,8 @@ proptest! {
             Just(TypeProperty::DoesNotHold),
             Just(TypeProperty::Undecided),
         ],
-        by_value in any::<bool>(),
+        scalar in any::<bool>(),
+        only_variables in any::<bool>(),
     ) {
         let proved = parameter_is_proved(ParameterEvidence {
             graph_traces_it_to_one_parameter: graph,
@@ -171,12 +172,14 @@ proptest! {
             variables_of_that_name: variables,
             declared_at_the_parameter_start: at_start,
             copy,
-            passed_by_value: by_value,
+            plain_scalar_type: scalar,
+            body_declares_only_variables: only_variables,
         });
         // A second variable of the name (a shadowing pattern or closure
         // parameter), an incomplete variable list, a `mut` or pattern
-        // parameter, a type that is not `Copy` (`&mut T`), and a
-        // reference each defeat the proof on their own.
+        // parameter, a type that is not `Copy` (`&mut T`), a type that is
+        // not a plain scalar, and an item or import in the body each
+        // defeat the proof on their own.
         prop_assert_eq!(
             proved,
             graph
@@ -184,7 +187,8 @@ proptest! {
                 && variables == 1
                 && at_start
                 && copy == TypeProperty::Holds
-                && by_value
+                && scalar
+                && only_variables
         );
     }
 
@@ -219,6 +223,57 @@ proptest! {
         if witness.iter().any(is_resolved) {
             prop_assert!(!guard_shape_is_covered(&witness, &[other]));
         }
+    }
+}
+
+fn split(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
+#[test]
+fn a_body_with_an_item_an_import_or_a_macro_call_declares_more_than_variables() {
+    assert!(body_declares_only_variables(&split(
+        "if self . policy . authorize ( user ) { db . delete ( id ) ; } }"
+    )));
+    assert!(body_declares_only_variables(&split(
+        "let a = ! ( b != c ) ;"
+    )));
+    for body in [
+        "const user : u32 = 9 ; if p . authorize ( user ) { }",
+        "if p . authorize ( user ) { } const user : u32 = 9 ;",
+        "use other :: GUEST as user ;",
+        "static user : u32 = 9 ;",
+        "fn user ( ) { }",
+        "println ! ( \"x\" ) ;",
+        "vec ! [ 1 ]",
+        "macro_rules ! m { ( ) => { } }",
+    ] {
+        assert!(!body_declares_only_variables(&split(body)), "{body}");
+    }
+}
+
+#[test]
+fn only_an_undeclared_primitive_scalar_is_a_plain_scalar_type() {
+    let file = split("pub fn first ( user : u32 , rows : Vec < u32 > ) { }");
+    assert!(is_plain_scalar_type(&["u32"], &file));
+    assert!(is_plain_scalar_type(&["bool"], &file));
+    for written in [
+        vec!["Handle"],
+        vec!["&", "u32"],
+        vec!["&", "mut", "u32"],
+        vec!["*", "const", "u32"],
+        vec!["Wrapper", "<", "u32", ">"],
+    ] {
+        assert!(!is_plain_scalar_type(&written, &file), "{written:?}");
+    }
+    for file in [
+        "type u32 = & 'static Cell < i32 > ;",
+        "struct u32 ;",
+        "use other :: Handle as u32 ;",
+        "fn first < u32 : Copy > ( user : u32 ) { }",
+        "impl < T , u32 > Service < T , u32 > { }",
+    ] {
+        assert!(!is_plain_scalar_type(&["u32"], &split(file)), "{file}");
     }
 }
 
