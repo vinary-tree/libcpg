@@ -363,6 +363,11 @@ name = "program_merge"
 harness = false
 
 [[bench]]
+name = "rust_facts"
+harness = false
+required-features = ["rust-facts", "lang-rust"]
+
+[[bench]]
 name = "traversal_primitives"
 harness = false
 

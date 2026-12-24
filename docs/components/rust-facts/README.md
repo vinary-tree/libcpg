@@ -1586,3 +1586,4 @@ Build output goes to `target/verification/rust-facts` (override with
 | Real driver output used in tests | `tests/fixtures/rust-facts/` |
 | Which analyses benefit | [consumer map](consumer-map.md) |
 | Independent tools asked to confirm the facts | [differential controls](controls.md) |
+| Time per step, stack and resource bounds | [performance](performance.md) |

@@ -74,7 +74,14 @@ a test can compile it in, cancel it at an await and see what was
 dropped. Its recorded label is
 `/var/tmp/libcpg-rf-receipt/fixture/cancellation_runtime.rs`.
 
-All nine fact files were published by one driver executable, whose SHA-256
+`scale.use.complete` is the place-use fact file for `scale.rs`, also
+published with `--publish-use`. The source is generated: a field read
+through 32 nested structs, 32 nested `if` statements, and 120 functions
+that each copy one field and move another. It is the input of the scale
+tests and of `benches/rust_facts.rs`. Its recorded label is
+`/var/tmp/libcpg-rf-receipt/fixture/scale.rs`.
+
+All ten fact files were published by one driver executable, whose SHA-256
 is `worker.sha256`.
 
 `controls/` holds the differential controls: one table per control, a

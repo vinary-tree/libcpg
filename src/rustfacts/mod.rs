@@ -133,6 +133,8 @@ mod refine_tests;
 #[cfg(test)]
 mod resolution_tests;
 #[cfg(test)]
+mod scale_tests;
+#[cfg(test)]
 mod store_tests;
 #[cfg(test)]
 mod tests;
