@@ -332,6 +332,8 @@ pub use sdg::{
     SUMMARY_EDGE_LABEL,
 };
 
+#[cfg(feature = "rust-facts")]
+pub(crate) use scc::call_graph_edges_with_overrides;
 pub(crate) use scc::function_scope_nodes;
 pub use scc::{
     call_graph_sccs, call_graph_sccs_with_overrides, control_flow_sccs, projection_sccs,

@@ -262,6 +262,19 @@ complete exactly when that set is empty (M3). The totals of a report are
 the sums over its families (M4). A fact joined by two ranges, such as a
 capture, has a node exactly when both ranges have one (M5).
 
+[`RustFactsCallGraph.v`](rocq/RustFactsCallGraph.v) models the per-call
+callee overrides built from compiler call resolutions. A call with no
+attached resolution has no override and keeps the callee the graph gave it
+(F0). An override says what the compiler said: a function only for exactly
+one definition that is a function of the graph, outside for one definition
+elsewhere, and no single function otherwise (F1). An edge only the graph's
+own call graph has is the name-based reading of an overridden call, and an
+edge only the overridden call graph has is a call the compiler resolved to
+that function (F2). Every callee the solver composes is an edge of the
+call graph it orders its work by (F3). With no overrides the call graph is
+unchanged (F4). Overrides are built only for the compilation the graph's
+source text belongs to (F5).
+
 [`RustFactsChildScan.v`](rocq/RustFactsChildScan.v) models how the driver's
 supervisor lists the child processes of its own process. One pass over the
 per-thread child lists is stable, or observes that a thread exited during

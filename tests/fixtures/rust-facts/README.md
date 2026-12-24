@@ -81,7 +81,14 @@ that each copy one field and move another. It is the input of the scale
 tests and of `benches/rust_facts.rs`. Its recorded label is
 `/var/tmp/libcpg-rf-receipt/fixture/scale.rs`.
 
-All ten fact files were published by one driver executable, whose SHA-256
+`callgraph.use.complete` is the place-use fact file for `callgraph.rs`,
+also published with `--publish-use`. Its calls are read differently by
+name and by the compiler: a method named like the only function of that
+name, a trait method with two implementations, a mutual recursion through
+one of them, a direct recursion, and a call through a trait object. Its
+recorded label is `/var/tmp/libcpg-rf-receipt/fixture/callgraph.rs`.
+
+All eleven fact files were published by one driver executable, whose SHA-256
 is `worker.sha256`.
 
 `controls/` holds the differential controls: one table per control, a

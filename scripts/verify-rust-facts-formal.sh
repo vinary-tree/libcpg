@@ -38,6 +38,7 @@ models=(
     "RustFactsCancellation|Y|5|5|src/rustfacts/cancellation_tests.rs|src/rustfacts/cancellation.rs"
     "RustFactsReceiverRefute|X|5|5|src/rustfacts/receivers_tests.rs|src/rustfacts/receivers.rs"
     "RustFactsReconcile|M|6|6|src/rustfacts/reconcile_tests.rs|src/rustfacts/reconcile.rs"
+    "RustFactsCallGraph|F|6|6|src/rustfacts/callgraph_tests.rs|src/rustfacts/callgraph.rs"
 )
 
 mkdir -p target/verification

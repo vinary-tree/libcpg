@@ -34,6 +34,7 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
 mod authz;
+mod callgraph;
 mod cancellation;
 mod closures;
 mod control;
@@ -47,6 +48,10 @@ mod resolution;
 mod store;
 mod uses;
 
+pub use callgraph::{
+    analyze_effects_with_facts, call_overrides, callee_override, edge_changes, CallEdge,
+    CallGraphOverrides, CalleeOverride, RefinedEffects,
+};
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
 pub use authz::{
@@ -108,6 +113,8 @@ pub use uses::{
 
 #[cfg(test)]
 mod authz_tests;
+#[cfg(test)]
+mod callgraph_tests;
 #[cfg(test)]
 mod cancellation_tests;
 #[cfg(test)]
