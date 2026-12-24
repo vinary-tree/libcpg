@@ -799,6 +799,122 @@ fn exact_edges(facts: &RustUseFacts) -> Vec<(u32, u32)> {
 }
 ```
 
+### Summaries over the compiler-resolved call graph
+
+libcpg computes **procedure summaries**: one value per function that says
+what calling it does, composed at each call site so that a caller's summary
+includes its callees'. The solver evaluates callees first and iterates each
+group of mutually recursive functions to a fixed point
+([IFDS/IDE framework](../graph/ifds-ide-framework.md)). Everything it
+concludes therefore rests on knowing, for each call, which function it
+enters.
+
+From the graph alone a call is resolved **by name**. On Rust that fails in
+two directions:
+
+- **A false edge.** When exactly one function in the file has a call's
+  name, the call is taken for a call of it. Inside `Stack::len`, the call
+  `self.items.len()` is taken for `Stack::len` calling itself. The real
+  callee, `Vec::len`, is outside the file, so the call that makes the
+  function's effects unknown is not seen at all.
+- **A missed edge.** When two functions have the name, the call is left
+  unresolved. `expr.eval()` with `eval` implemented for two types has no
+  edge, the caller is summarised as doing anything, and a recursion
+  through the call is not found.
+
+`call_overrides` turns the attached call resolutions into a
+[call-override map](../graph/ifds-ide-framework.md#replacing-the-callee-of-selected-calls):
+for each call node with a resolution, the callee to use instead of the
+graph's.
+
+| The compiler says ([`CallTargets`](#the-answer-for-a-call-node)) | Override | Edge in the call graph | The summary composes |
+|---|---|---|---|
+| exactly one definition, a function of the graph | `Function` | caller → that function | that function's summary |
+| exactly one definition outside the graph | `Outside` | none | an external call |
+| a candidate set, a value, or one definition that is not a function node (a closure) | `NoSingleFunction` | none | an unresolved call |
+| nothing attached to the call | no override | the graph's own | the graph's own |
+
+The one map decides both the call-graph components, which order the
+solver's work, and the callee each summary composes. That is what makes an
+added call sound: its callee is in the caller's component or an earlier
+one.
+
+![The same file's call graph resolved by name and by the compiler: two self-recursions invented by name disappear, an external call appears, and a mutual recursion through a trait method is found](../../diagrams/rust-facts-call-graph.svg)
+
+`analyze_effects_with_facts` solves effect summaries twice, from the graph
+alone and over the overrides, and returns both. On the committed fixture
+`callgraph.rs`, after libcpg's own `resolve_calls`:
+
+| Function | By name | By the compiler | Why |
+|---|---|---|---|
+| `Stack::len` | recursive; reads state | not recursive; impure | `self.items.len()` is `Vec::len`, an external call |
+| `Stack::is_empty` | reads state | impure | it calls `Stack::len` |
+| `double` | impure | recursive with `Expr`'s `eval`; reads state | `expr.eval()` is resolved, and nothing in the cycle leaves the file |
+| `<Expr as Eval>::eval` | recursive on itself; impure | recursive with `double`; reads state | `value.eval()` is the implementation for `u32`, not this one |
+| `countdown`, `<u32 as Eval>::eval`, `constant` | unchanged | unchanged | both readings agree |
+| `through_object` | impure | impure | a call through `dyn Eval` names no single function |
+
+Here "impure" is the effect analysis's answer for a function that makes a
+call whose effects are unknown. The first two rows are the important ones:
+by name the summaries were too favourable, and the compiler's answer
+corrects them.
+
+```rust
+use libcpg::rustfacts::{
+    analyze_effects_with_facts, call_overrides, join_call_resolutions, JoinRefusal,
+    RefinedEffects, RustUseFacts,
+};
+use libcpg::{CodePropertyGraph, IfdsCaps};
+
+/// Effect summaries by name and by the compiler, for a graph on which
+/// `resolve_calls` has already run.
+fn effects(cpg: &CodePropertyGraph, facts: &RustUseFacts) -> Result<RefinedEffects, JoinRefusal> {
+    let resolutions = join_call_resolutions(cpg, facts)?;
+    let overrides = call_overrides(cpg, &resolutions, facts)?;
+    // overrides.removed_edges() and overrides.added_edges() say what changed.
+    analyze_effects_with_facts(cpg, &IfdsCaps::default(), &overrides)
+}
+```
+
+`CallGraphOverrides::overrides()` is the map itself, for use with
+`solve_summaries_with_overrides` and any other summary domain.
+
+Rules, modelled in
+[`RustFactsCallGraph.v`](../../../formal/rocq/RustFactsCallGraph.v):
+
+- a call without an attached resolution keeps the graph's callee (F0);
+- an override says exactly what the compiler said (F1);
+- an edge that disappears is the name-based reading of an overridden
+  call, and an edge that appears is a call the compiler resolved to that
+  function (F2);
+- every callee a summary composes is an edge of the call graph the work
+  is ordered by (F3);
+- with no overrides the call graph and the summaries are the graph's own
+  (F4);
+- facts of another source text are refused (F5).
+
+No pushdown system is involved. The summary solver is the
+procedure-summary form of IFDS (Reps, Horwitz and Sagiv 1995,
+[doi:10.1145/199448.199462](https://doi.org/10.1145/199448.199462)), which
+is the instance of a weighted pushdown system whose weights are
+distributive functions (Reps, Schwoon, Jha and Melski 2005,
+[doi:10.1016/j.scico.2005.02.009](https://doi.org/10.1016/j.scico.2005.02.009)).
+A pushdown system would add queries restricted to a set of call stacks,
+which no libcpg analysis asks.
+
+What this does not do:
+
+- A `dyn` or generic call is not composed over its candidate set; it
+  stays unresolved, as by name.
+- Overloaded operators and implicit dereferences are calls to the
+  compiler but not call nodes of the graph. They are counted
+  (`not_call_nodes`) and not overridden, so a function that calls only
+  through an operator is not made impure by it.
+- Only effect summaries have an entry point here. Taint, null-flow, heap
+  and exception summaries can use the same map but are not wired to it.
+- Nothing is written to the graph: `Call::target` and the call edges stay
+  as `resolve_calls` left them.
+
 ### An authorization check reached through another receiver
 
 `analyze_missing_authz` finds a state-changing call that lacks a check its
@@ -1415,7 +1531,7 @@ edited file simply finds nothing. The store does no I/O.
 fact family can change its result, whether that family exists yet, and what a
 user would see change.
 
-Every refinement has the same shape. The syntactic analysis runs
+Most refinements have the same shape. The syntactic analysis runs
 unchanged. Its findings are then split: a finding is set aside only when
 a compiler fact attached to a graph node contradicts the assumption the
 finding rested on, and it is returned with that reason. Nothing is added
@@ -1429,6 +1545,7 @@ on the strength of a missing fact.
 | `borrow_check` | a method call moves its receiver | [a borrow fact for the receiver](#a-use-after-a-call-that-only-borrowed-its-receiver) |
 | `borrow_check` | a borrow lasts to the end of its scope | [a loan that is over](#a-borrow-that-ended-around-a-loop) |
 | `borrow_check` | a use of a field uses the whole variable | [facts on different fields](#moves-of-different-fields) |
+| `analyze_effects` | a call enters the one function of the file that has its name, and no function when two have it | [the compiler's resolution of the call](#summaries-over-the-compiler-resolved-call-graph); both summaries are returned |
 | `analyze_missing_authz` | two calls are the same check only if their callees are spelled alike | [a condition of the same shape, once calls are named by their resolved definitions, on whose true branch the site lies](#an-authorization-check-reached-through-another-receiver) |
 
 ## Use
@@ -1535,6 +1652,7 @@ written statement of the invariant.
 | [`RustFactsCancellation.v`](../../../formal/rocq/RustFactsCancellation.v) | Y0–Y4: every row has a stored fact and a type fact in the suspending body, a type that needs no drop is never listed, without stored or type facts nothing is listed, every stored variable that may need drop is listed, another fact never removes a row | `src/rustfacts/cancellation_tests.rs` |
 | [`RustFactsReceiverRefute.v`](../../../formal/rocq/RustFactsReceiverRefute.v) | X0–X4: nothing is added and order is kept, a finding is set aside only for a borrowed receiver that is the place, a missing fact or a receiver taken by value never refutes, a finding of another kind remains, splitting what remains sets nothing more aside | `src/rustfacts/receivers_tests.rs` |
 | [`RustFactsReconcile.v`](../../../formal/rocq/RustFactsReconcile.v) | M0–M5: every fact is counted once, a fact has no node exactly when no node has its range, the two lists split the compiler-only facts, a family is complete exactly when nothing is compiler-only, totals are sums, a fact joined by two ranges has a node exactly when both do | `src/rustfacts/reconcile_tests.rs` |
+| [`RustFactsCallGraph.v`](../../../formal/rocq/RustFactsCallGraph.v) | F0–F5: a call without a fact keeps its callee, an override says what the compiler said, a changed edge comes from an overridden call, every composed callee is an edge of the call graph, no overrides change nothing, other text is refused | `src/rustfacts/callgraph_tests.rs` |
 | [`RustFactsChildScan.v`](../../../formal/rocq/RustFactsChildScan.v) | Q0–Q2: the supervisor's child-process list comes only from a stable scan, within a bound | `rust-facts/driver/src/publication.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver

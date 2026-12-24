@@ -26,9 +26,9 @@ libcpg item, so the map cannot drift from the code silently.
 |---|---|---|---|
 | `place_capability_graph` | site Copy/Move, field Copy | implemented (`rustfacts::place_capability_graph_with_all_facts`) | a move assumed for lack of type evidence is removed when the compiler copied the operand |
 | `borrow_check` | site Copy/Move, field Copy, loans | implemented (`rustfacts::borrow_check_with_loan_facts`) | a qualified use-after-move finding resting only on such a move disappears; a use-after-move finding disappears when its move is a method call that only borrowed its receiver; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields |
-| `analyze_effects` | control: unwind action | facts available (`rustfacts::control_summary`) | whether any terminator of a function can unwind in this build, including compiler-inserted assertions |
+| `analyze_effects` | trait resolution; control: unwind action | implemented (`rustfacts::analyze_effects_with_facts`); unwind facts available (`rustfacts::control_summary`) | effect summaries are solved over the calls the compiler resolved: a recursion invented by a shared method name disappears, a call out of the file makes its callers impure, and a recursion through a trait method is found. Separately, whether any terminator of a function can unwind in this build |
 | `analyze_exception_flow` | control: unwind action per call | facts available (`rustfacts::join_calls`) | whether a panic in a callee enters cleanup, leaves the caller, or aborts |
-| `resolve_calls` | control: call class; trait resolution | facts available (`rustfacts::join_calls`, `rustfacts::join_call_resolutions`) | a call is known to be declared or indirect, and which definition the compiler resolved it to |
+| `resolve_calls` | control: call class; trait resolution | implemented (`rustfacts::call_overrides`) | each call the compiler resolved gets its callee as a per-call override, with the call-graph edges that disappear and appear; the graph is not changed |
 | `devirtualize` | trait resolution | available (`rustfacts::join_call_resolutions`) | a trait-method call resolves to the implementation the compiler selected; a `dyn` or generic call gets its candidate implementations and whether the list is complete for this build |
 | `analyze_missing_authz` | trait resolution | implemented (`rustfacts::refine_authz_with_resolutions`) | a missing-check finding is set aside when its site lies on the true branch of a condition that has exactly the shape of the guard its peers carry once each resolved call is named by its definition, for example the same method called through another receiver; a negated, weakened, discarded or different check, and a site on the `else` branch, stay reported |
 | `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
@@ -99,32 +99,35 @@ hash and by whether it is written in the file. It carries no name or
 path, so it cannot say that a definition outside the file is
 `std::sync::Mutex::lock`.
 
-## Recursive queries over a pushdown system
+## Recursive queries without a pushdown system
 
 A planned consumer was to pass compiler-resolved calls to a weighted
 pushdown system (WPDS), a model of a program with a call stack in which
 reachability is computed by saturating an automaton over stack contents
 (Reps, Schwoon, Jha and Melski, 2005,
 [doi:10.1016/j.scico.2005.02.009](https://doi.org/10.1016/j.scico.2005.02.009)).
-This is recorded as a negative result: there is no such interface to
-consume the facts.
+That plan was replaced, for two reasons.
 
-- libcpg contains no pushdown-system code. Its "pushdown" traversals in
-  the builders are explicit-stack walks of a syntax tree.
-- libcpg depends on `lling-llang` only for weighted transducer
-  composition (`src/analysis/approximate_wfst.rs`), behind the
-  `approximate-matching` feature.
-- At the pinned `lling-llang` revision, the `pushdown` module is a
-  weighted pushdown automaton that recognises an input string
-  (`VectorPda`, `PdaDecoder`). It has no saturation procedure and no
-  automaton over stack contents.
+- **There is no such interface.** libcpg contains no pushdown-system
+  code, and at the pinned revision of `lling-llang` the `pushdown` module
+  is a weighted pushdown automaton that recognises an input string. It has
+  no saturation procedure.
+- **None is needed.** libcpg's summary solver is the procedure-summary
+  form of IFDS (Reps, Horwitz and Sagiv, 1995,
+  [doi:10.1145/199448.199462](https://doi.org/10.1145/199448.199462)),
+  and IFDS is the instance of a WPDS whose weights are distributive
+  functions. It already answers recursive questions over matched calls
+  and returns. A WPDS would add queries restricted to a set of call
+  stacks, and no libcpg analysis asks one.
 
-What exists instead is the exact call graph of one file:
-`RustUseFacts::callee_body` gives, for each call the compiler resolved to
-a function written in the file, the body it enters
-([the call graph of one file](README.md#the-call-graph-of-one-file)).
-Recursion among those functions is the strongly connected components of
-that graph, which needs no pushdown system.
+What the solver lacked was the right call graph. It read each call's
+target from the graph, resolved by name, which on Rust invents recursions
+and misses others. `rustfacts::call_overrides` now gives it the
+compiler's resolution per call, and
+`rustfacts::analyze_effects_with_facts` is the first analysis solved over
+it ([summaries over the compiler-resolved call graph](README.md#summaries-over-the-compiler-resolved-call-graph)).
+The override map works with any summary domain through
+`solve_summaries_with_overrides`.
 
 ## Families the driver does not produce yet
 

@@ -30,7 +30,7 @@ Each row is a question syntax cannot answer and the compiler can.
 | field and element copy, move, borrow | `--publish-use` | `join_place_uses` | `borrow_check_with_all_facts`: also moves of different fields, and receivers a call only borrowed |
 | storage and drop points | `--publish-use` | `join_variable_lifetimes` | where each variable's storage starts, ends and is dropped |
 | closure captures and awaits | `--publish-use` | `join_captures`, `join_suspensions` | what a closure captures and how; which variables are in scope across an await |
-| call resolution and variable types | `--publish-use` | `join_call_resolutions`, `join_local_types` | the one definition a call reaches, or its candidates; `Copy`, `Send`, `Sync`, needs-drop per variable; `refine_authz_with_resolutions` |
+| call resolution and variable types | `--publish-use` | `join_call_resolutions`, `join_local_types` | the one definition a call reaches, or its candidates; `Copy`, `Send`, `Sync`, needs-drop per variable; `refine_authz_with_resolutions`; `call_overrides` and `analyze_effects_with_facts`: [summaries over the compiler's call graph](README.md#summaries-over-the-compiler-resolved-call-graph) |
 | loans and stored variables | `--publish-use` | `join_loans`, `join_stored_variables` | `borrow_check_with_loan_facts`: conflicts with a borrow that had ended removed; `cancellation_drops`: what a cancelled await drops |
 | control flow | `--publish-control` | `join_bodies`, `join_calls` | `control_summary`: whether a function can unwind, and its call classes |
 
@@ -144,8 +144,8 @@ Recorded on 2026-12-24 for the tree this page is committed with.
 |---|---|---|
 | whole repository | `scripts/verify.sh` | every gate passes |
 | component | `scripts/verify-rust-facts.sh` | wire tests and lint, formal gate, feature tests, both examples pass |
-| formal models | `scripts/verify-rust-facts-formal.sh` | 22 Rocq models, 139 invariants, no assumptions; each invariant has a same-named property test |
-| feature tests | `cargo test --features rust-facts,lang-rust --lib rustfacts` | 156 pass |
+| formal models | `scripts/verify-rust-facts-formal.sh` | 23 Rocq models, 145 invariants, no assumptions; each invariant has a same-named property test |
+| feature tests | `cargo test --features rust-facts,lang-rust --lib rustfacts` | 166 pass |
 | differential controls | `scripts/rust_facts_controls.py all` | rustc, CodeQL, Prusti and Miri: no disagreement |
 | control self-tests | `scripts/rust_facts_controls.py --self-test all` | each of the four contradicts a planted wrong fact |
 | scale | `rustfacts::scale_tests`, `benches/rust_facts.rs` | 64 KiB stack; ingest and joins 1.65 ms for 123 bodies |
@@ -165,9 +165,12 @@ Related pages: [differential controls](controls.md),
 - **One file at a time.** The driver compiles one dependency-free file.
   Multi-file crates, crates with dependencies, and files with `derive`
   get no facts. This is the largest practical limit for a consumer.
-- **Lock and atomicity analyses, and recursive call analysis, gained
-  nothing.** The consumer map records both as negative results: on Rust
-  the graph labels no lock or spawn for facts to refine.
+- **Lock and atomicity analyses gained nothing.** The consumer map
+  records this as a negative result: on Rust the graph labels no lock or
+  spawn for facts to refine.
+- **Only effect summaries are solved over the compiler's calls.** Taint,
+  null-flow, heap and exception summaries can take the same override map
+  but have no entry point here.
 - **No downstream consumer is wired up.** libcpg provides the API; no
   change was made to pgmcp or any linter.
 - **The open findings** F2 to F5 and F7 of the

@@ -24,10 +24,10 @@ change = "a qualified use-after-move finding disappears when it rested only on a
 
 [[consumer]]
 api = "analyze_effects"
-facts = "control terminators: unwind action per terminator"
-status = "available"
-entry = "rustfacts::control_summary"
-change = "per function and build: whether any terminator can unwind, including compiler-inserted overflow and bounds assertions that syntax does not show"
+facts = "trait resolution: resolved callee per call; control terminators: unwind action per terminator"
+status = "implemented"
+entry = "rustfacts::analyze_effects_with_facts"
+change = "effect summaries are solved over the calls the compiler resolved: a recursion invented by a shared method name disappears, a call out of the file makes its callers impure, and a recursion through a trait method is found; rustfacts::control_summary separately says whether any terminator can unwind"
 
 [[consumer]]
 api = "analyze_exception_flow"
@@ -38,10 +38,10 @@ change = "per call: whether a panic in the callee unwinds into cleanup code, con
 
 [[consumer]]
 api = "resolve_calls"
-facts = "control terminators: call class"
-status = "available"
-entry = "rustfacts::join_calls"
-change = "a syntactic call is known to be a declared-function call or an indirect call; rustfacts::join_call_resolutions adds the definition the compiler resolved it to"
+facts = "trait resolution: resolved callee per call; control terminators: call class"
+status = "implemented"
+entry = "rustfacts::call_overrides"
+change = "each call the compiler resolved gets its callee as a per-call override, with the call-graph edges that disappear and appear; the graph is not changed"
 
 [[consumer]]
 api = "devirtualize"

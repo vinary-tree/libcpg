@@ -1,0 +1,57 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title The call graph of one Rust file: resolved by name, and by the compiler
+
+left to right direction
+
+rectangle "Resolved by name (the graph alone)" as before #F8F9FA {
+  rectangle "Stack::is_empty" as b_is_empty #C3FAE8
+  rectangle "Stack::len" as b_len #FFE3E3
+  rectangle "double" as b_double #FFF3BF
+  rectangle "<Expr as Eval>::eval" as b_eval_expr #FFE3E3
+  rectangle "<u32 as Eval>::eval" as b_eval_u32 #C3FAE8
+  rectangle "countdown" as b_countdown #C3FAE8
+
+  b_is_empty --> b_len
+  b_len -[#E03131,dashed]-> b_len : self.items.len()\ntaken for a call of itself
+  b_eval_expr -[#E03131,dashed]-> b_eval_expr : value.eval()\ntaken for a call of itself
+  b_eval_expr --> b_double
+  b_countdown --> b_countdown
+  note bottom of b_double
+    expr.eval() has two candidates
+    by name: no edge
+  end note
+}
+
+rectangle "Resolved by the compiler (same graph, overrides applied)" as after #F8F9FA {
+  rectangle "Stack::is_empty" as a_is_empty #C3FAE8
+  rectangle "Stack::len" as a_len #C3FAE8
+  rectangle "Vec::len\n(outside the file)" as a_vec #E9ECEF
+  rectangle "double" as a_double #D3F9D8
+  rectangle "<Expr as Eval>::eval" as a_eval_expr #D3F9D8
+  rectangle "<u32 as Eval>::eval" as a_eval_u32 #C3FAE8
+  rectangle "countdown" as a_countdown #C3FAE8
+
+  a_is_empty --> a_len
+  a_len -[#868E96,dotted]-> a_vec : external call
+  a_double -[#2F9E44,bold]-> a_eval_expr : added
+  a_eval_expr --> a_double
+  a_eval_expr -[#2F9E44,bold]-> a_eval_u32 : added
+  a_countdown --> a_countdown
+}
+
+before -[hidden]-> after
+
+legend bottom
+  | Mark | Meaning |
+  | <#C3FAE8> | a function both readings treat alike |
+  | <#FFE3E3> | a function given a false recursion by name |
+  | <#D3F9D8> | a recursive group only the compiler's calls reveal |
+  | <#FFF3BF> | a function whose call is unresolved by name |
+  | <#E9ECEF> | a definition outside the file |
+  | <color:#E03131>dashed red</color> | an edge the compiler's answer removes |
+  | <color:#2F9E44>bold green</color> | an edge that exists only with compiler facts |
+  | <color:#868E96>dotted grey</color> | a call out of the file: not an edge, makes the caller impure |
+end legend
+@enduml
