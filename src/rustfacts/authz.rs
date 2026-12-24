@@ -27,7 +27,7 @@
 //!
 //! Modelled in `formal/rocq/RustFactsAuthzRefute.v` (Z0 to Z6).
 
-use super::resolution::ResolutionJoin;
+use super::resolution::{ResolutionJoin, TypeProperty};
 use super::{FactUnit, JoinRefusal, RustUseFacts};
 use crate::analysis::bugs::{normalized_kind, CheckFingerprintNode};
 use crate::analysis::security::{AuthzAnalysis, AuthzFinding};
@@ -56,11 +56,9 @@ pub enum GuardToken {
     /// A call with no attached exact resolution: decided at run time or
     /// per instantiation, or written inside a macro call.
     UnresolvedCall,
-    /// A use of an immutable function parameter, by the parameter's
-    /// name. Both the graph and the compiler must say so: every
-    /// definition the graph traces the identifier to is that parameter,
-    /// and it is the only variable of that name the compiler declares
-    /// anywhere in the function, closures included.
+    /// A use of an immutable, by-value function parameter, by the
+    /// parameter's name, as [`parameter_is_proved`] decides from the
+    /// graph and the compiler's list of declared variables.
     Parameter(String),
     /// Any other identifier in a value position: a `let` or pattern
     /// binding, a `mut` parameter, a constant, a name the facts do not
@@ -206,20 +204,60 @@ fn only_parameter_definition(cpg: &CodePropertyGraph, node: NodeId) -> Option<No
     parameter
 }
 
-/// Whether the identifier `name` at `node` is proved to be an immutable
-/// parameter of the function around it.
+/// What is known about an identifier that might be a function parameter.
+/// [`parameter_is_proved`] decides from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParameterEvidence {
+    /// Every definition-use edge of the graph into the identifier comes
+    /// from one parameter node.
+    pub graph_traces_it_to_one_parameter: bool,
+    /// Calls and variables the driver saw in the file but could not
+    /// record. Not zero means the list of declared variables may be
+    /// missing one.
+    pub unrecorded_candidates: u64,
+    /// Variables of the identifier's name the compiler declares within
+    /// the enclosing function's text, closures included.
+    pub variables_of_that_name: usize,
+    /// The one such variable is bound where the parameter node starts:
+    /// it is the parameter, and nothing (`mut`, a pattern) precedes its
+    /// name.
+    pub declared_at_the_parameter_start: bool,
+    /// The compiler says the parameter's type is `Copy`.
+    pub copy: TypeProperty,
+    /// The parameter's written type has no reference, raw pointer or
+    /// lifetime in it.
+    pub passed_by_value: bool,
+}
+
+/// Whether an identifier is proved to be an immutable, by-value parameter
+/// of the function around it: every condition of [`ParameterEvidence`]
+/// holds.
 ///
-/// The syntactic graph alone cannot prove it: its definition-use edges
-/// do not see a binding made by a pattern or a closure parameter. The
-/// compiler's list of declared variables does. The identifier is the
-/// parameter when
-///
-/// 1. every definition-use edge into it comes from one parameter node;
-/// 2. the compiler declares exactly one variable called `name` within
-///    the enclosing function's text, closures included, so nothing can
-///    shadow the parameter; and
-/// 3. that variable's name is the first thing in the parameter, so it is
-///    not `mut` and can be neither reassigned nor mutably borrowed.
+/// The syntactic graph alone cannot prove it, since its definition-use
+/// edges do not see a binding made by a pattern or a closure parameter.
+/// The compiler's list of declared variables does, when it is complete:
+/// with exactly one variable of the name in the function, nothing can
+/// shadow the parameter. A parameter that is not `mut` can be neither
+/// reassigned nor mutably borrowed, and a `Copy` value passed by value
+/// cannot be changed through another path.
+#[must_use]
+pub fn parameter_is_proved(evidence: ParameterEvidence) -> bool {
+    evidence.graph_traces_it_to_one_parameter
+        && evidence.unrecorded_candidates == 0
+        && evidence.variables_of_that_name == 1
+        && evidence.declared_at_the_parameter_start
+        && matches!(evidence.copy, TypeProperty::Holds)
+        && evidence.passed_by_value
+}
+
+/// A name without the raw-identifier prefix, so `r#user` and `user` are
+/// the same variable.
+fn plain_name(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// Gathers [`ParameterEvidence`] for the identifier `name` at `node` and
+/// decides it.
 fn is_immutable_parameter(
     cpg: &CodePropertyGraph,
     facts: &RustUseFacts,
@@ -230,9 +268,13 @@ fn is_immutable_parameter(
     let Some(parameter) = only_parameter_definition(cpg, node) else {
         return false;
     };
-    let Some(parameter_start) = cpg.node(parameter).map(|found| found.range.start as usize) else {
+    let Some(parameter_node) = cpg.node(parameter) else {
         return false;
     };
+    let (parameter_start, parameter_end) = (
+        parameter_node.range.start as usize,
+        parameter_node.range.end as usize,
+    );
     let Some(function) = cpg.ast_ancestors(node).into_iter().find_map(|ancestor| {
         cpg.node(ancestor)
             .filter(|found| matches!(found.kind, CpgNodeKind::Function { .. }))
@@ -244,12 +286,27 @@ fn is_immutable_parameter(
     let mut declarations = facts.local_types().iter().filter(|local| {
         function_start <= local.declaration_start
             && local.declaration_end <= function_end
-            && source.get(local.declaration_start..local.declaration_end) == Some(name)
+            && source
+                .get(local.declaration_start..local.declaration_end)
+                .is_some_and(|declared| plain_name(declared) == plain_name(name))
     });
-    match (declarations.next(), declarations.next()) {
-        (Some(only), None) => only.declaration_start == parameter_start,
-        _ => false,
-    }
+    let first = declarations.next();
+    let variables_of_that_name = first.iter().count() + declarations.count();
+    let Some(declaration) = first else {
+        return false;
+    };
+    // What is written after the name: `: u32`, `: &mut Session`, ...
+    let passed_by_value = source
+        .get(declaration.declaration_end..parameter_end)
+        .is_some_and(|written_type| !written_type.contains(['&', '*', '\'']));
+    parameter_is_proved(ParameterEvidence {
+        graph_traces_it_to_one_parameter: true,
+        unrecorded_candidates: facts.resolution_excluded(),
+        variables_of_that_name,
+        declared_at_the_parameter_start: declaration.declaration_start == parameter_start,
+        copy: declaration.copy,
+        passed_by_value,
+    })
 }
 
 /// Whether the identifier at `node` is the member name of the field
@@ -322,7 +379,7 @@ pub fn guard_shape(
                     },
                     CpgNodeKind::Identifier { name, .. } if children.is_empty() => {
                         if is_immutable_parameter(cpg, facts, source, node, name) {
-                            GuardToken::Parameter(name.to_string())
+                            GuardToken::Parameter(plain_name(name).to_owned())
                         } else if is_member_name(cpg, node, name) {
                             GuardToken::Name(name.to_string())
                         } else {

@@ -214,7 +214,11 @@ never covered (Z2). Without a
 guard at the site nothing is covered (Z3). More guards at the site never
 uncover a guard (Z4). A finding that expects no guard always remains
 (Z5). A covered guard has exactly the shape of a guard at the site, so a
-negated or otherwise different check is not accepted (Z6).
+negated or otherwise different check is not accepted (Z6). An identifier
+is a proved parameter only when the graph traces it to one parameter,
+the compiler's variable list is complete and has exactly one variable of
+that name, bound where the parameter starts, of a `Copy` type passed by
+value (Z7).
 
 [`RustFactsCancellation.v`](rocq/RustFactsCancellation.v) models the list
 of variables dropped when an async body is cancelled at an await. A lemma

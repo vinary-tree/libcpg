@@ -135,6 +135,7 @@ pub struct RustUseFacts {
     loans: Vec<LoanFact>,
     stored_variables: Vec<StoredVariableFact>,
     body_definitions: Vec<[u8; 16]>,
+    resolution_excluded: u64,
 }
 
 impl RustUseFacts {
@@ -196,6 +197,17 @@ impl RustUseFacts {
     #[must_use]
     pub fn local_types(&self) -> &[LocalTypeFact] {
         &self.local_types
+    }
+
+    /// How many calls and variables, over all bodies, the driver saw but
+    /// could not record, for example because one is written inside a
+    /// macro call and has no place in the source text. When this is not
+    /// zero, [`Self::calls`] and [`Self::local_types`] may be missing
+    /// rows, and a consumer that reasons from the absence of a row
+    /// ("no other variable has this name") must not.
+    #[must_use]
+    pub fn resolution_excluded(&self) -> u64 {
+        self.resolution_excluded
     }
 
     /// Every borrow the borrow checker saw whose expression is text the
@@ -419,6 +431,10 @@ pub fn ingest_published_uses(
         stored_variables
             .push(admit_stored(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
     }
+    let resolution_excluded = resolution_rows
+        .ledgers
+        .iter()
+        .fold(0_u64, |total, ledger| total.saturating_add(ledger.excluded));
     let mut body_definitions = Vec::new();
     body_definitions
         .try_reserve_exact(bodies)
@@ -450,6 +466,7 @@ pub fn ingest_published_uses(
         loans,
         stored_variables,
         body_definitions,
+        resolution_excluded,
     })
 }
 

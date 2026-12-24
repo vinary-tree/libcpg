@@ -852,20 +852,23 @@ self.policy.authorize(id)      Parameter(id), Unknown(arguments), Resolved(d)
 self.policy.authorize(GUEST)   UntrackedValue, Unknown(arguments), Resolved(d)
 ```
 
-An identifier is **proved to be an immutable parameter** when the graph
-and the compiler agree. The syntactic graph's definition-use edges do not
-see a binding made by a pattern or a closure parameter, so they are not
-enough. The compiler's list of declared variables (the type facts of
+An identifier is **proved to be an immutable, by-value parameter** when
+the graph and the compiler agree (`parameter_is_proved`). The syntactic
+graph's definition-use edges do not see a binding made by a pattern or a
+closure parameter, so they are not enough. The compiler's list of
+declared variables (the type facts of
 [the next section](#type-facts-of-a-variable)) names every variable of
 every body with the place its name is bound. The identifier `user` is the
-parameter when
+parameter when all of these hold:
 
-1. every definition-use edge into it comes from one parameter node;
-2. the compiler declares exactly one variable called `user` within the
-   text of the enclosing function, closures included, so nothing can
-   shadow the parameter; and
-3. that variable's name is the first thing in the parameter, so it is not
-   `mut` and can be neither reassigned nor mutably borrowed.
+| Condition | What it rules out |
+|---|---|
+| every definition-use edge into it comes from one parameter node | a `let` binding, an assignment, a constant the graph does see |
+| the driver recorded every call and variable of the file (`RustUseFacts::resolution_excluded` is 0) | a variable missing from the list, such as one bound inside a macro call |
+| the compiler declares exactly one variable called `user` within the enclosing function's text, closures included (`r#user` counts as `user`) | a shadowing pattern, `if let`, match arm or closure parameter |
+| that variable's name is the first thing in the parameter | a `mut` parameter, which can be reassigned or mutably borrowed, and a destructuring pattern |
+| the compiler says its type is `Copy` | `&mut T`, through which the value can change |
+| its written type has no `&`, `*` or lifetime | a shared reference or raw pointer to something that can change |
 
 Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. A site **runs
 when `$`g`$` holds** when `$`g`$` is the condition of an `if` or a
@@ -939,11 +942,20 @@ What the rule does and does not establish:
   `authorize(id)` differ, and so do peers that name the same parameter
   differently; such a finding stays. What a caller passes for the
   parameter is not compared.
-- **An identifier that is not a proved immutable parameter never
-  matches.** A `let` or pattern binding, a closure parameter, a `mut`
-  parameter, a constant and an enum constructor are untracked values, so
-  a guard that contains one (`if let Ok(_) = …` for example) is never
-  accepted.
+- **An identifier that is not a proved immutable, by-value parameter
+  never matches.** A `let` or pattern binding, a closure parameter, a
+  `mut` parameter, a reference, a constant and an enum constructor are
+  untracked values, so a guard that contains one (`if let Ok(_) = …` for
+  example) is never accepted.
+- **A file with an unrecorded call or variable gets no refinement.** The
+  driver counts what it could not record per body, calls and variables
+  together, and the facts do not say where a body lies in the text. Any
+  such count therefore disables the parameter proof for the whole file.
+  A call inside a macro call (`println!`) is enough.
+- **A `Copy` value type that reaches shared state is not excluded.** A
+  by-value `Copy` struct holding a `'static` reference to an atomic
+  passes the conditions above although the check could read a value that
+  changes.
 - **The check itself is not analysed.** A finding set aside is one whose
   site runs under the same check as its peers. It is not proved
   authorised, which is why it is returned with its reason instead of
@@ -1513,7 +1525,7 @@ written statement of the invariant.
 | [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
 | [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
 | [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
-| [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z6: nothing is added and order is kept, a finding is set aside only when every witness of every expected guard is covered, a guard with an uncomparable node or no resolved call is never covered, without a guard at the site nothing is covered, more guards at the site never uncover a guard, a finding that expects no guard remains, a covered guard has exactly the shape of a guard at the site | `src/rustfacts/authz_tests.rs` |
+| [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z7: nothing is added and order is kept, a finding is set aside only when every witness of every expected guard is covered, a guard with an uncomparable node or no resolved call is never covered, without a guard at the site nothing is covered, more guards at the site never uncover a guard, a finding that expects no guard remains, a covered guard has exactly the shape of a guard at the site, a parameter is proved only when every condition holds | `src/rustfacts/authz_tests.rs` |
 | [`RustFactsCancellation.v`](../../../formal/rocq/RustFactsCancellation.v) | Y0–Y4: every row has a stored fact and a type fact in the suspending body, a type that needs no drop is never listed, without stored or type facts nothing is listed, every stored variable that may need drop is listed, another fact never removes a row | `src/rustfacts/cancellation_tests.rs` |
 | [`RustFactsReceiverRefute.v`](../../../formal/rocq/RustFactsReceiverRefute.v) | X0–X4: nothing is added and order is kept, a finding is set aside only for a borrowed receiver that is the place, a missing fact or a receiver taken by value never refutes, a finding of another kind remains, splitting what remains sets nothing more aside | `src/rustfacts/receivers_tests.rs` |
 | [`RustFactsReconcile.v`](../../../formal/rocq/RustFactsReconcile.v) | M0–M5: every fact is counted once, a fact has no node exactly when no node has its range, the two lists split the compiler-only facts, a family is complete exactly when nothing is compiler-only, totals are sums, a fact joined by two ranges has a node exactly when both do | `src/rustfacts/reconcile_tests.rs` |

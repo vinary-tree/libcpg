@@ -1,5 +1,5 @@
 //! Property tests extracted from `formal/rocq/RustFactsAuthzRefute.v` (Z0
-//! to Z6) and end-to-end tests on a fact file published by the real
+//! to Z7) and end-to-end tests on a fact file published by the real
 //! driver.
 
 use super::*;
@@ -149,6 +149,42 @@ proptest! {
         prop_assert_eq!(
             every_expected_guard_is_covered(std::slice::from_ref(&witnesses)),
             !witnesses.is_empty() && !witnesses.contains(&false)
+        );
+    }
+
+    #[test]
+    fn prop_z7_a_parameter_is_proved_only_when_every_condition_holds(
+        graph in any::<bool>(),
+        unrecorded in 0_u64..3,
+        variables in 0_usize..4,
+        at_start in any::<bool>(),
+        copy in prop_oneof![
+            Just(TypeProperty::Holds),
+            Just(TypeProperty::DoesNotHold),
+            Just(TypeProperty::Undecided),
+        ],
+        by_value in any::<bool>(),
+    ) {
+        let proved = parameter_is_proved(ParameterEvidence {
+            graph_traces_it_to_one_parameter: graph,
+            unrecorded_candidates: unrecorded,
+            variables_of_that_name: variables,
+            declared_at_the_parameter_start: at_start,
+            copy,
+            passed_by_value: by_value,
+        });
+        // A second variable of the name (a shadowing pattern or closure
+        // parameter), an incomplete variable list, a `mut` or pattern
+        // parameter, a type that is not `Copy` (`&mut T`), and a
+        // reference each defeat the proof on their own.
+        prop_assert_eq!(
+            proved,
+            graph
+                && unrecorded == 0
+                && variables == 1
+                && at_start
+                && copy == TypeProperty::Holds
+                && by_value
         );
     }
 

@@ -29,7 +29,8 @@ Import ListNotations.
     PROPERTY Z3 prop_z3_without_a_guard_at_the_site_nothing_is_covered ANCHOR guard_shape_is_covered
     PROPERTY Z4 prop_z4_more_guards_at_the_site_never_uncover_a_guard ANCHOR guard_shape_is_covered
     PROPERTY Z5 prop_z5_a_finding_that_expects_no_guard_always_remains ANCHOR every_expected_guard_is_covered
-    PROPERTY Z6 prop_z6_a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site ANCHOR guard_shape_is_covered *)
+    PROPERTY Z6 prop_z6_a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site ANCHOR guard_shape_is_covered
+    PROPERTY Z7 prop_z7_a_parameter_is_proved_only_when_every_condition_holds ANCHOR parameter_is_proved *)
 
 Inductive token :=
   | Resolved (definition : nat)
@@ -187,6 +188,46 @@ Proof.
   unfold set_aside. rewrite none. reflexivity.
 Qed.
 
+(** Whether an identifier in a guard is an immutable, by-value parameter
+    is decided from six observations. The graph's definition-use edges
+    do not see a binding made by a pattern or a closure parameter, so the
+    compiler's list of declared variables must agree, and that list must
+    be complete. *)
+Record parameter_evidence := {
+  graph_traces_it_to_one_parameter : bool;
+  unrecorded_candidates : nat;
+  variables_of_that_name : nat;
+  declared_at_the_parameter_start : bool;
+  type_is_copy : bool;
+  passed_by_value : bool;
+}.
+
+Definition parameter_is_proved (evidence : parameter_evidence) : bool :=
+  graph_traces_it_to_one_parameter evidence
+  && Nat.eqb (unrecorded_candidates evidence) 0
+  && Nat.eqb (variables_of_that_name evidence) 1
+  && declared_at_the_parameter_start evidence
+  && type_is_copy evidence
+  && passed_by_value evidence.
+
+(** Z7: a parameter is proved only when the graph traces the identifier
+    to one parameter, the variable list is complete, exactly one variable
+    has the name (so nothing shadows it), it is bound where the parameter
+    starts (so it is not `mut`), its type is Copy and it is passed by
+    value (so nothing else can change it). *)
+Theorem a_parameter_is_proved_only_when_every_condition_holds : forall evidence,
+  parameter_is_proved evidence = true <->
+  graph_traces_it_to_one_parameter evidence = true /\
+  unrecorded_candidates evidence = 0 /\
+  variables_of_that_name evidence = 1 /\
+  declared_at_the_parameter_start evidence = true /\
+  type_is_copy evidence = true /\
+  passed_by_value evidence = true.
+Proof.
+  intro evidence. unfold parameter_is_proved.
+  rewrite !andb_true_iff, !Nat.eqb_eq. tauto.
+Qed.
+
 Print Assumptions nothing_is_added_and_order_is_kept.
 Print Assumptions a_finding_is_set_aside_only_when_every_witness_of_every_expected_guard_is_covered.
 Print Assumptions a_guard_with_an_uncomparable_node_or_no_resolved_call_is_never_covered.
@@ -194,3 +235,4 @@ Print Assumptions without_a_guard_at_the_site_nothing_is_covered.
 Print Assumptions more_guards_at_the_site_never_uncover_a_guard.
 Print Assumptions a_finding_that_expects_no_guard_always_remains.
 Print Assumptions a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site.
+Print Assumptions a_parameter_is_proved_only_when_every_condition_holds.
