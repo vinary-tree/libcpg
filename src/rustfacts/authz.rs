@@ -280,88 +280,199 @@ const ITEM_WORDS: [&str; 13] = [
 ];
 
 /// Words after which a name is being declared as a type.
-const TYPE_DECLARING_WORDS: [&str; 6] = ["type", "struct", "enum", "union", "trait", "as"];
+const TYPE_DECLARING_WORDS: [&str; 5] = ["type", "struct", "enum", "union", "trait"];
 
 /// Words after which `Name<...>` or `<...>` declares generic parameters.
 const GENERIC_DECLARING_WORDS: [&str; 7] =
     ["fn", "struct", "enum", "union", "trait", "type", "impl"];
 
-/// Splits Rust text into identifier-like words and single punctuation
-/// characters, dropping white space. Comments and string contents are
-/// not recognised and come out as words too, which can only make a
-/// caller refuse more.
-fn words(text: &str) -> Vec<&str> {
+/// Splits Rust text into tokens: identifiers and numbers, `->`, `=>`,
+/// and single punctuation characters. White space and comments (nested
+/// block comments included) are dropped, a raw identifier loses its
+/// `r#`, and a string or character literal becomes the one token `""`,
+/// so that no word in a comment or a literal is taken for code and no
+/// comment can sit unseen between two words.
+///
+/// `None` when a comment or literal is not closed.
+fn words(text: &str) -> Option<Vec<String>> {
+    let characters: Vec<char> = text.chars().collect();
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
     let mut found = Vec::new();
-    let mut start = None;
-    for (index, character) in text.char_indices() {
-        let in_word = character.is_alphanumeric() || character == '_';
-        match (start, in_word) {
-            (None, true) => start = Some(index),
-            (Some(begin), false) => {
-                found.push(&text[begin..index]);
-                start = None;
+    let mut index = 0_usize;
+    // Skips a string body that starts after its opening quote and ends at
+    // a quote followed by `hashes` hash signs. Returns the index after it.
+    let skip_string = |mut at: usize, hashes: usize, escapes: bool| -> Option<usize> {
+        loop {
+            match *characters.get(at)? {
+                '\\' if escapes => at += 2,
+                '"' if (1..=hashes).all(|offset| characters.get(at + offset) == Some(&'#')) => {
+                    return Some(at + 1 + hashes);
+                }
+                _ => at += 1,
             }
-            _ => {}
         }
-        if !in_word && !character.is_whitespace() {
-            found.push(&text[index..index + character.len_utf8()]);
+    };
+    while let Some(&character) = characters.get(index) {
+        let next = characters.get(index + 1).copied();
+        match character {
+            _ if character.is_whitespace() => index += 1,
+            '/' if next == Some('/') => {
+                while characters.get(index).is_some_and(|&inner| inner != '\n') {
+                    index += 1;
+                }
+            }
+            '/' if next == Some('*') => {
+                let mut depth = 1_usize;
+                index += 2;
+                while depth > 0 {
+                    match (*characters.get(index)?, characters.get(index + 1).copied()) {
+                        ('/', Some('*')) => {
+                            depth += 1;
+                            index += 2;
+                        }
+                        ('*', Some('/')) => {
+                            depth -= 1;
+                            index += 2;
+                        }
+                        _ => index += 1,
+                    }
+                }
+            }
+            '"' => {
+                index = skip_string(index + 1, 0, true)?;
+                found.push("\"\"".to_owned());
+            }
+            '\'' => {
+                // A character literal is `'x'` or starts with an escape;
+                // anything else is a lifetime, kept as `'` and its name.
+                if next == Some('\\') {
+                    index += 2;
+                    while *characters.get(index)? != '\'' {
+                        index += if characters[index] == '\\' { 2 } else { 1 };
+                    }
+                    index += 1;
+                    found.push("\"\"".to_owned());
+                } else if characters.get(index + 2) == Some(&'\'') {
+                    index += 3;
+                    found.push("\"\"".to_owned());
+                } else {
+                    index += 1;
+                    found.push("'".to_owned());
+                }
+            }
+            _ if is_word(character) => {
+                let start = index;
+                while characters.get(index).is_some_and(|&inner| is_word(inner)) {
+                    index += 1;
+                }
+                let word: String = characters[start..index].iter().collect();
+                let hashes = characters[index..]
+                    .iter()
+                    .take_while(|&&inner| inner == '#')
+                    .count();
+                let after_hashes = characters.get(index + hashes).copied();
+                match word.as_str() {
+                    "b" | "c" if characters.get(index) == Some(&'"') => {
+                        index = skip_string(index + 1, 0, true)?;
+                        found.push("\"\"".to_owned());
+                    }
+                    "r" | "br" | "cr" if after_hashes == Some('"') => {
+                        index = skip_string(index + hashes + 1, hashes, false)?;
+                        found.push("\"\"".to_owned());
+                    }
+                    "r" if hashes == 1 && after_hashes.is_some_and(is_word) => index += 1,
+                    _ => found.push(word),
+                }
+            }
+            '-' | '=' if next == Some('>') => {
+                found.push(format!("{character}>"));
+                index += 2;
+            }
+            _ => {
+                found.push(character.to_string());
+                index += 1;
+            }
         }
     }
-    if let Some(begin) = start {
-        found.push(&text[begin..]);
-    }
-    found
+    Some(found)
 }
 
-/// Whether a function body, given as its words, declares nothing but
-/// variables: it has no item or import word and no macro call
-/// (`name!(`, `name![`, `name!{`), which could expand to one.
+/// Whether the text of a function body declares nothing but variables:
+/// it has no item or import word and no macro call (`name!(`, `name![`,
+/// `name!{`), which could expand to one. Text that cannot be split into
+/// tokens declares more.
 #[must_use]
-pub fn body_declares_only_variables(body: &[&str]) -> bool {
-    !body.iter().any(|word| ITEM_WORDS.contains(word))
+pub fn body_declares_only_variables(body: &str) -> bool {
+    let Some(body) = words(body) else {
+        return false;
+    };
+    !body.iter().any(|word| ITEM_WORDS.contains(&word.as_str()))
         && !body.windows(3).any(|window| {
             window[1] == "!"
-                && matches!(window[2], "(" | "[" | "{")
+                && matches!(window[2].as_str(), "(" | "[" | "{")
                 && window[0]
                     .chars()
                     .all(|character| character.is_alphanumeric() || character == '_')
         })
 }
 
-/// Whether `written` is a primitive scalar type that the file, given as
-/// its words, does not declare as anything else: no `type u32`,
-/// `struct u32`, `use X as u32`, and no generic parameter of that name.
+/// Whether the written type `written` is a primitive scalar that the
+/// text of the file does not declare as anything else.
+///
+/// Refused when the file has `type u32`, `struct u32` or the like, a
+/// generic parameter of that name, an import that names it
+/// (`use X as u32`, `use X::u32`), or a glob import, which could bring
+/// such a name in unseen. Text that cannot be split into tokens is
+/// refused.
 #[must_use]
-pub fn is_plain_scalar_type(written: &[&str], file: &[&str]) -> bool {
-    let name = match written {
-        [name] => *name,
-        ["(", ")"] => return true,
+pub fn is_plain_scalar_type(written: &str, file: &str) -> bool {
+    let (Some(written), Some(file)) = (words(written), words(file)) else {
+        return false;
+    };
+    let name = match written.as_slice() {
+        [name] => name.as_str(),
+        [open, close] if open == "(" && close == ")" => "()",
         _ => return false,
     };
     if !SCALAR_TYPES.contains(&name) {
         return false;
     }
+    if name == "()" {
+        return true;
+    }
     let declared_as_type = file
         .windows(2)
-        .any(|pair| pair[1] == name && TYPE_DECLARING_WORDS.contains(&pair[0]));
+        .any(|pair| pair[1] == name && TYPE_DECLARING_WORDS.contains(&pair[0].as_str()));
     if declared_as_type {
         return false;
+    }
+    // An import (`use`, `extern crate`) that names the scalar, or a glob
+    // import, may bind it. A cast (`user as u32`) is not one.
+    let mut in_import = false;
+    for word in &file {
+        match word.as_str() {
+            "use" | "extern" => in_import = true,
+            ";" => in_import = false,
+            "*" if in_import => return false,
+            found if in_import && found == name => return false,
+            _ => {}
+        }
     }
     // A generic parameter list follows `impl` directly, or the name
     // after `fn`, `struct` and the like. Refuse if the scalar's name is
     // declared in one.
     for (index, word) in file.iter().enumerate() {
-        if *word != "<" {
+        if word != "<" {
             continue;
         }
         let declares = index >= 1 && file[index - 1] == "impl"
-            || index >= 2 && GENERIC_DECLARING_WORDS.contains(&file[index - 2]);
+            || index >= 2 && GENERIC_DECLARING_WORDS.contains(&file[index - 2].as_str());
         if !declares {
             continue;
         }
         let mut depth = 0_usize;
         for (offset, inner) in file[index..].iter().enumerate() {
-            match *inner {
+            match inner.as_str() {
                 "<" => depth += 1,
                 ">" => {
                     depth -= 1;
@@ -372,7 +483,7 @@ pub fn is_plain_scalar_type(written: &[&str], file: &[&str]) -> bool {
                 found
                     if found == name
                         && depth == 1
-                        && matches!(file[index + offset - 1], "<" | ",") =>
+                        && matches!(file[index + offset - 1].as_str(), "<" | ",") =>
                 {
                     return false;
                 }
@@ -432,11 +543,11 @@ fn is_immutable_parameter(
     let plain_scalar_type = source
         .get(declaration.declaration_end..parameter_end)
         .and_then(|after_name| after_name.trim_start().strip_prefix(':'))
-        .is_some_and(|written| is_plain_scalar_type(&words(written), &words(source)));
+        .is_some_and(|written| is_plain_scalar_type(written, source));
     let only_variables = source
         .get(function_start..function_end)
         .and_then(|function_text| function_text.split_once('{'))
-        .is_some_and(|(_, body)| body_declares_only_variables(&words(body)));
+        .is_some_and(|(_, body)| body_declares_only_variables(body));
     parameter_is_proved(ParameterEvidence {
         graph_traces_it_to_one_parameter: true,
         unrecorded_candidates: facts.resolution_excluded(),

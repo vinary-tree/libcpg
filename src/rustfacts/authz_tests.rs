@@ -226,54 +226,69 @@ proptest! {
     }
 }
 
-fn split(text: &str) -> Vec<&str> {
-    text.split_whitespace().collect()
-}
-
 #[test]
 fn a_body_with_an_item_an_import_or_a_macro_call_declares_more_than_variables() {
-    assert!(body_declares_only_variables(&split(
-        "if self . policy . authorize ( user ) { db . delete ( id ) ; } }"
-    )));
-    assert!(body_declares_only_variables(&split(
-        "let a = ! ( b != c ) ;"
-    )));
     for body in [
-        "const user : u32 = 9 ; if p . authorize ( user ) { }",
-        "if p . authorize ( user ) { } const user : u32 = 9 ;",
-        "use other :: GUEST as user ;",
-        "static user : u32 = 9 ;",
-        "fn user ( ) { }",
-        "println ! ( \"x\" ) ;",
-        "vec ! [ 1 ]",
-        "macro_rules ! m { ( ) => { } }",
+        "if self.policy.authorize(user) { db.delete(id); } }",
+        "let a = !(b != c);",
+        "let note = \"const use fn\"; // static user\n let b = 'c'; /* use x; /* fn */ */",
+        "let text = r#\"macro!(\"#;",
     ] {
-        assert!(!body_declares_only_variables(&split(body)), "{body}");
+        assert!(body_declares_only_variables(body), "{body}");
+    }
+    for body in [
+        "const user: u32 = 9; if p.authorize(user) { }",
+        "if p.authorize(user) { } const user: u32 = 9;",
+        "use other::GUEST as user;",
+        "static user: u32 = 9;",
+        "fn user() { }",
+        "println!(\"x\");",
+        "vec![1]",
+        "vec /* gap */ ! /* gap */ [1]",
+        "r#const user: u32 = 9;",
+        "macro_rules! m { () => { } }",
+        "let text = \"unterminated;",
+        "/* unterminated",
+    ] {
+        assert!(!body_declares_only_variables(body), "{body}");
     }
 }
 
 #[test]
 fn only_an_undeclared_primitive_scalar_is_a_plain_scalar_type() {
-    let file = split("pub fn first ( user : u32 , rows : Vec < u32 > ) { }");
-    assert!(is_plain_scalar_type(&["u32"], &file));
-    assert!(is_plain_scalar_type(&["bool"], &file));
+    let file = "pub fn first(user: u32, rows: Vec<u32>) -> u32 { user as u32 }\n\
+                // type u32 = Handle;\n\
+                const NOTE: &str = \"struct u32;\";\n\
+                use std::fmt::Debug;";
+    assert!(is_plain_scalar_type("u32", file));
+    assert!(is_plain_scalar_type(" bool ", file));
+    assert!(is_plain_scalar_type("()", file));
     for written in [
-        vec!["Handle"],
-        vec!["&", "u32"],
-        vec!["&", "mut", "u32"],
-        vec!["*", "const", "u32"],
-        vec!["Wrapper", "<", "u32", ">"],
+        "Handle",
+        "&u32",
+        "&mut u32",
+        "*const u32",
+        "Wrapper<u32>",
+        "r#u32x",
     ] {
-        assert!(!is_plain_scalar_type(&written, &file), "{written:?}");
+        assert!(!is_plain_scalar_type(written, file), "{written}");
     }
     for file in [
-        "type u32 = & 'static Cell < i32 > ;",
-        "struct u32 ;",
-        "use other :: Handle as u32 ;",
-        "fn first < u32 : Copy > ( user : u32 ) { }",
-        "impl < T , u32 > Service < T , u32 > { }",
+        "type u32 = &'static Cell<i32>;",
+        "type /* gap */ u32 = Handle;",
+        "type r#u32 = Handle;",
+        "struct u32;",
+        "use other::Handle as u32;",
+        "use other::u32;",
+        "use other::{a, u32};",
+        "use other::*;",
+        "extern crate other as u32;",
+        "fn first<u32: Copy>(user: u32) { }",
+        "fn first<F: Fn(u8) -> u8, u32>(user: u32) { }",
+        "impl<T, u32> Service<T, u32> { }",
+        "const NOTE: &str = \"unterminated;",
     ] {
-        assert!(!is_plain_scalar_type(&["u32"], &split(file)), "{file}");
+        assert!(!is_plain_scalar_type("u32", file), "{file}");
     }
 }
 
