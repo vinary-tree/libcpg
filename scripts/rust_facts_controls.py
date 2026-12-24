@@ -279,6 +279,7 @@ def control_prusti(work, bless):
         print("prusti: SKIPPED (prusti-rustc is not installed)")
         return False
     header, rows = read_table("prusti-authz.tsv", 2)
+    rows = plant("prusti-authz.tsv", rows)
     verdicts = prusti_verdicts(work, "authz_harness.rs", PRUSTI_UNSUPPORTED, None)
     mutant = prusti_verdicts(work, "authz_mutant.rs", PRUSTI_UNSUPPORTED, PRUSTI_MUTANT)
     if verdicts is None or mutant is None:
@@ -315,6 +316,9 @@ SELF_TESTS = {
     # An exactly resolved call is given another definition's name.
     "codeql": ("codeql-call-targets.tsv",
                (lambda libcpg: libcpg[5] == "double", 5, lambda _: "side")),
+    # An unguarded deletion is claimed to have been set aside.
+    "prusti": ("prusti-authz.tsv",
+               (lambda libcpg: libcpg[0] == "sixth", 1, lambda _: "set_aside")),
 }
 
 

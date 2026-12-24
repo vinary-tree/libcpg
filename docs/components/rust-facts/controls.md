@@ -175,6 +175,10 @@ The script also runs a **mutant**: it negates the guard of `fifth` and
 requires Prusti to refute it. This shows the proof of `fifth` depends on
 the guard and is not vacuous.
 
+`--self-test prusti` plants the error the control exists to catch: the
+unguarded `sixth` is claimed to have been set aside. Prusti refutes it,
+the row is classed `disagreement`, and the self-test passes only then.
+
 ### Cancellation drops, run for real
 
 [`cancellation_drops`](README.md#closures-and-async-bodies) says which
