@@ -12,6 +12,7 @@ mod exceptions;
 mod infeasible;
 mod leaks;
 mod missing_check;
+pub(crate) use missing_check::normalized_kind;
 mod uninit;
 
 pub use api_mining::{

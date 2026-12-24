@@ -34,7 +34,7 @@ models=(
     "RustFactsLoanWire|B|7|10|rust-facts/wire/tests/loans.rs|rust-facts/wire/src/loans.rs"
     "RustFactsLoans|N|7|9|rust-facts/driver/tests/loans.rs|rust-facts/driver/src/loans.rs"
     "RustFactsLoanJoin|H|7|8|src/rustfacts/loans_tests.rs|src/rustfacts/loans.rs"
-    "RustFactsAuthzRefute|Z|6|6|src/rustfacts/authz_tests.rs|src/rustfacts/authz.rs"
+    "RustFactsAuthzRefute|Z|7|7|src/rustfacts/authz_tests.rs|src/rustfacts/authz.rs"
     "RustFactsCancellation|Y|5|5|src/rustfacts/cancellation_tests.rs|src/rustfacts/cancellation.rs"
     "RustFactsReceiverRefute|X|5|5|src/rustfacts/receivers_tests.rs|src/rustfacts/receivers.rs"
     "RustFactsReconcile|M|6|6|src/rustfacts/reconcile_tests.rs|src/rustfacts/reconcile.rs"

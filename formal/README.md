@@ -202,15 +202,17 @@ when its suspension and binding are user text and it is new (N5). Every
 emitted loan row obeys the wire rules (N6).
 
 [`RustFactsAuthzRefute.v`](rocq/RustFactsAuthzRefute.v) models the rule
-that sets aside a missing-authorization finding whose site is guarded by
-calls reaching the same definitions as an expected guard. The findings
-set aside and those that remain hold exactly the input findings (Z0). A
-finding is set aside only when it expects a guard and every expected
-guard has a witness covered at its site (Z1). A guard with no call, or
-with a call the compiler did not resolve, is never covered (Z2). Without
-resolved calls at the site nothing is covered (Z3). More calls at the
-site never uncover a guard (Z4). A finding that expects no guard always
-remains (Z5).
+that sets aside a missing-authorization finding whose site has a branch
+condition of the same shape as an expected guard, where a shape names
+each resolved call by its definition. The findings set aside and those
+that remain hold exactly the input findings (Z0). A finding is set aside
+only when it expects a guard and every expected guard has a witness
+covered at its site (Z1). A guard with a call the compiler did not
+resolve, or with no resolved call, is never covered (Z2). Without a
+guard at the site nothing is covered (Z3). More guards at the site never
+uncover a guard (Z4). A finding that expects no guard always remains
+(Z5). A covered guard has exactly the shape of a guard at the site, so a
+negated or otherwise different check is not accepted (Z6).
 
 [`RustFactsCancellation.v`](rocq/RustFactsCancellation.v) models the list
 of variables dropped when an async body is cancelled at an await. A lemma

@@ -2,50 +2,66 @@ From Stdlib Require Import Bool.Bool Lists.List Arith.PeanoNat Lia.
 Import ListNotations.
 
 (** The missing-authorization analysis compares guards by their syntax, so
-    a site guarded by the same check written through another expression
-    is reported as lacking it. The compiler says which definition each
-    call reaches. A finding is set aside when every guard it expects has a
-    witness whose calls all reach definitions that calls guarding the
-    site also reach.
+    a site guarded by the same check written through another receiver is
+    reported as lacking it. The compiler says which definition each call
+    reaches. A guard is re-read as a shape: its nodes in order, with each
+    exactly resolved call named by its definition and every other node
+    named as the syntactic analysis names it. A finding is set aside when
+    every guard it expects has a witness whose shape is exactly the shape
+    of a branch condition at the finding's site.
 
-    A definition is a number. A witness is the list of its calls, each the
-    definition it was resolved to or nothing. A finding is modelled by the
-    witnesses of each guard it expects and the definitions reached by the
-    calls guarding its site.
+    A definition is a number, and so is the name of a syntactic node. A
+    finding is modelled by the witness shapes of each guard it expects
+    and the shapes of the branch conditions at its site.
 
     PROPERTY Z0 prop_z0_nothing_is_added_and_order_is_kept ANCHOR split_authz_findings
     PROPERTY Z1 prop_z1_a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness ANCHOR every_expected_guard_is_covered
-    PROPERTY Z2 prop_z2_a_guard_with_an_unresolved_call_or_no_call_is_never_covered ANCHOR resolved_guards_cover
-    PROPERTY Z3 prop_z3_without_resolved_calls_at_the_site_nothing_is_covered ANCHOR resolved_guards_cover
-    PROPERTY Z4 prop_z4_more_calls_at_the_site_never_uncover_a_guard ANCHOR resolved_guards_cover
-    PROPERTY Z5 prop_z5_a_finding_that_expects_no_guard_always_remains ANCHOR every_expected_guard_is_covered *)
+    PROPERTY Z2 prop_z2_a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered ANCHOR guard_shape_is_covered
+    PROPERTY Z3 prop_z3_without_a_guard_at_the_site_nothing_is_covered ANCHOR guard_shape_is_covered
+    PROPERTY Z4 prop_z4_more_guards_at_the_site_never_uncover_a_guard ANCHOR guard_shape_is_covered
+    PROPERTY Z5 prop_z5_a_finding_that_expects_no_guard_always_remains ANCHOR every_expected_guard_is_covered
+    PROPERTY Z6 prop_z6_a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site ANCHOR guard_shape_is_covered *)
 
-Definition reached (present : list nat) (call : option nat) : bool :=
-  match call with
-  | Some definition => existsb (Nat.eqb definition) present
-  | None => false
-  end.
+Inductive token :=
+  | Resolved (definition : nat)
+  | Unresolved
+  | Syntax (name : nat).
 
-Definition cover (expected : list (option nat)) (present : list nat) : bool :=
-  match expected with
-  | [] => false
-  | _ => forallb (reached present) expected
-  end.
+Definition shape := list token.
 
-Definition witnesses := list (list (option nat)).
+Lemma token_eq_dec : forall first second : token, {first = second} + {first <> second}.
+Proof. decide equality; apply Nat.eq_dec. Qed.
 
-Definition guard_is_covered (present : list nat) (guard : witnesses) : bool :=
-  existsb (fun witness => cover witness present) guard.
+Definition shape_eq_dec : forall first second : shape, {first = second} + {first <> second} :=
+  list_eq_dec token_eq_dec.
+
+Definition is_resolved (item : token) : bool :=
+  match item with Resolved _ => true | _ => false end.
+
+Definition is_unresolved (item : token) : bool :=
+  match item with Unresolved => true | _ => false end.
+
+Definition present (witness : shape) (site_guards : list shape) : bool :=
+  if in_dec shape_eq_dec witness site_guards then true else false.
+
+Definition cover (witness : shape) (site_guards : list shape) : bool :=
+  existsb is_resolved witness && negb (existsb is_unresolved witness)
+  && present witness site_guards.
+
+Definition witnesses := list shape.
+
+Definition guard_is_covered (site_guards : list shape) (guard : witnesses) : bool :=
+  existsb (fun witness => cover witness site_guards) guard.
 
 Record finding := {
   expected_guards : list witnesses;
-  present_at_site : list nat;
+  guards_at_site : list shape;
 }.
 
 Definition set_aside (found : finding) : bool :=
   match expected_guards found with
   | [] => false
-  | guards => forallb (guard_is_covered (present_at_site found)) guards
+  | guards => forallb (guard_is_covered (guards_at_site found)) guards
   end.
 
 Definition refuted (findings : list finding) : list finding := filter set_aside findings.
@@ -76,7 +92,7 @@ Theorem a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witn
   forall findings found, In found (refuted findings) ->
   expected_guards found <> [] /\
   forall guard, In guard (expected_guards found) ->
-    exists witness, In witness guard /\ cover witness (present_at_site found) = true.
+    exists witness, In witness guard /\ cover witness (guards_at_site found) = true.
 Proof.
   intros findings found member. unfold refuted in member.
   apply filter_In in member. destruct member as [_ aside].
@@ -90,42 +106,59 @@ Proof.
   exists witness. split; [exact is_witness | exact covered].
 Qed.
 
-(** Z2: a guard without a call is never covered, and neither is one with
-    a call the compiler did not resolve. *)
-Theorem a_guard_with_an_unresolved_call_or_no_call_is_never_covered :
-  forall expected present,
-  cover [] present = false /\
-  (In None expected -> cover expected present = false).
+(** Z2: a guard with a call the compiler did not resolve is never
+    covered, and neither is one without a resolved call, whatever guards
+    the site carries. *)
+Theorem a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered :
+  forall witness site_guards,
+  (In Unresolved witness -> cover witness site_guards = false) /\
+  (existsb is_resolved witness = false -> cover witness site_guards = false).
 Proof.
-  intros expected present. split; [reflexivity |].
-  intro unresolved. unfold cover.
-  destruct expected as [| first others]; [reflexivity |].
-  apply not_true_is_false. intro covered.
-  rewrite forallb_forall in covered. specialize (covered None unresolved).
-  discriminate.
+  intros witness site_guards. unfold cover. split.
+  - intro unresolved.
+    assert (existsb is_unresolved witness = true) as found.
+    { apply existsb_exists. exists Unresolved. split; [exact unresolved | reflexivity]. }
+    rewrite found. simpl. rewrite andb_false_r. reflexivity.
+  - intro none. rewrite none. reflexivity.
 Qed.
 
-(** Z3: when no call guarding the site is resolved, no guard is covered,
-    so every finding remains. *)
-Theorem without_resolved_calls_at_the_site_nothing_is_covered :
-  forall expected, cover expected [] = false.
+(** Z3: when the site has no branch condition, no guard is covered, so
+    every finding there remains. *)
+Theorem without_a_guard_at_the_site_nothing_is_covered :
+  forall witness, cover witness [] = false.
 Proof.
-  intro expected. unfold cover.
-  destruct expected as [| first others]; [reflexivity |].
-  simpl. destruct first as [definition |]; reflexivity.
+  intro witness. unfold cover, present. simpl. apply andb_false_r.
 Qed.
 
-(** Z4: a guard covered at a site stays covered when more calls guard it. *)
-Theorem more_calls_at_the_site_never_uncover_a_guard :
-  forall expected present more,
-  cover expected present = true -> cover expected (more ++ present) = true.
+(** Z6: a covered guard has exactly the shape of a guard at the site. A
+    guard that differs in any node, such as a negation around the check
+    or a call of another definition, is therefore not accepted. *)
+Theorem a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site :
+  forall witness site_guards,
+  cover witness site_guards = true -> In witness site_guards.
 Proof.
-  intros expected present more covered. unfold cover in *.
-  destruct expected as [| first others]; [discriminate |].
-  rewrite forallb_forall in *. intros call listed.
-  specialize (covered call listed). unfold reached in *.
-  destruct call as [definition |]; [| discriminate].
-  rewrite existsb_app. rewrite covered. apply orb_true_r.
+  intros witness site_guards covered. unfold cover in covered.
+  apply andb_true_iff in covered. destruct covered as [_ listed].
+  unfold present in listed.
+  destruct (in_dec shape_eq_dec witness site_guards) as [member | absent];
+    [exact member | discriminate].
+Qed.
+
+(** Z4: a guard covered at a site stays covered when the site has more
+    branch conditions. *)
+Theorem more_guards_at_the_site_never_uncover_a_guard :
+  forall witness site_guards more,
+  cover witness site_guards = true -> cover witness (more ++ site_guards) = true.
+Proof.
+  intros witness site_guards more covered.
+  pose proof (a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site
+                witness site_guards covered) as member.
+  unfold cover in *.
+  apply andb_true_iff in covered. destruct covered as [calls _].
+  rewrite calls. simpl. unfold present.
+  destruct (in_dec shape_eq_dec witness (more ++ site_guards)) as [_ | absent];
+    [reflexivity |].
+  exfalso. apply absent. apply in_or_app. right. exact member.
 Qed.
 
 (** Z5: a finding that expects no guard always remains. *)
@@ -139,7 +172,8 @@ Qed.
 
 Print Assumptions nothing_is_added_and_order_is_kept.
 Print Assumptions a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness.
-Print Assumptions a_guard_with_an_unresolved_call_or_no_call_is_never_covered.
-Print Assumptions without_resolved_calls_at_the_site_nothing_is_covered.
-Print Assumptions more_calls_at_the_site_never_uncover_a_guard.
+Print Assumptions a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered.
+Print Assumptions without_a_guard_at_the_site_nothing_is_covered.
+Print Assumptions more_guards_at_the_site_never_uncover_a_guard.
 Print Assumptions a_finding_that_expects_no_guard_always_remains.
+Print Assumptions a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site.

@@ -1,24 +1,44 @@
 //! Property tests extracted from `formal/rocq/RustFactsAuthzRefute.v` (Z0
-//! to Z5) and end-to-end tests on a fact file published by the real
+//! to Z6) and end-to-end tests on a fact file published by the real
 //! driver.
 
 use super::*;
-use crate::analysis::bugs::ApiIdentity;
+use crate::analysis::bugs::{ApiIdentity, CheckFingerprintNode, CheckNodeKind};
 use crate::analysis::security::AuthzFinding;
 use crate::NodeId;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
-fn definition(index: u8) -> [u8; 16] {
-    [index; 16]
+/// A token drawn from a small alphabet: two definitions, an unresolved
+/// call, and two syntactic nodes (a negation and an identifier).
+fn token() -> impl Strategy<Value = GuardToken> {
+    prop_oneof![
+        (0_u8..2).prop_map(|index| GuardToken::Resolved {
+            definition: [index; 16],
+            operands: 1,
+        }),
+        Just(GuardToken::UnresolvedCall),
+        Just(GuardToken::Syntax(CheckFingerprintNode {
+            kind: CheckNodeKind::UnaryOperator("!".into()),
+            child_count: 1,
+        })),
+        Just(GuardToken::Syntax(CheckFingerprintNode {
+            kind: CheckNodeKind::Identifier,
+            child_count: 0,
+        })),
+    ]
 }
 
-fn calls() -> impl Strategy<Value = Vec<Option<[u8; 16]>>> {
-    prop::collection::vec(prop::option::of((0_u8..4).prop_map(definition)), 0..4)
+fn shape() -> impl Strategy<Value = Vec<GuardToken>> {
+    prop::collection::vec(token(), 0..4)
 }
 
-fn present() -> impl Strategy<Value = Vec<[u8; 16]>> {
-    prop::collection::vec((0_u8..4).prop_map(definition), 0..4)
+fn shapes() -> impl Strategy<Value = Vec<Vec<GuardToken>>> {
+    prop::collection::vec(shape(), 0..4)
+}
+
+fn is_resolved(token: &GuardToken) -> bool {
+    matches!(token, GuardToken::Resolved { .. })
 }
 
 fn finding(index: u32) -> AuthzFinding {
@@ -56,58 +76,61 @@ proptest! {
 
     #[test]
     fn prop_z1_a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness(
-        guards in prop::collection::vec(prop::collection::vec(calls(), 0..3), 0..4),
-        present in present(),
+        guards in prop::collection::vec(shapes(), 0..4),
+        site_guards in shapes(),
     ) {
         let covered: Vec<Vec<bool>> = guards
             .iter()
             .map(|witnesses| {
                 witnesses
                     .iter()
-                    .map(|witness| resolved_guards_cover(witness, &present))
+                    .map(|witness| guard_shape_is_covered(witness, &site_guards))
                     .collect()
             })
             .collect();
         let set_aside = every_expected_guard_is_covered(&covered);
         let expected = !guards.is_empty()
             && guards.iter().all(|witnesses| {
-                witnesses.iter().any(|witness| {
-                    !witness.is_empty()
-                        && witness
-                            .iter()
-                            .all(|call| call.is_some_and(|found| present.contains(&found)))
-                })
+                witnesses
+                    .iter()
+                    .any(|witness| guard_shape_is_covered(witness, &site_guards))
             });
         prop_assert_eq!(set_aside, expected);
     }
 
     #[test]
-    fn prop_z2_a_guard_with_an_unresolved_call_or_no_call_is_never_covered(
-        expected in calls(),
-        present in present(),
+    fn prop_z2_a_guard_with_an_unresolved_call_or_no_resolved_call_is_never_covered(
+        witness in shape(),
+        site_guards in shapes(),
         position in 0_usize..5,
     ) {
-        prop_assert!(!resolved_guards_cover(&[], &present));
-        let mut with_unresolved = expected;
-        with_unresolved.insert(position.min(with_unresolved.len()), None);
-        prop_assert!(!resolved_guards_cover(&with_unresolved, &present));
+        // Even when the site carries the very same guard.
+        let mut with_same = site_guards;
+        let mut with_unresolved = witness.clone();
+        with_unresolved.insert(position.min(with_unresolved.len()), GuardToken::UnresolvedCall);
+        with_same.push(with_unresolved.clone());
+        prop_assert!(!guard_shape_is_covered(&with_unresolved, &with_same));
+        let without_calls: Vec<GuardToken> =
+            witness.into_iter().filter(|token| !is_resolved(token)).collect();
+        with_same.push(without_calls.clone());
+        prop_assert!(!guard_shape_is_covered(&without_calls, &with_same));
     }
 
     #[test]
-    fn prop_z3_without_resolved_calls_at_the_site_nothing_is_covered(expected in calls()) {
-        prop_assert!(!resolved_guards_cover(&expected, &[]));
+    fn prop_z3_without_a_guard_at_the_site_nothing_is_covered(witness in shape()) {
+        prop_assert!(!guard_shape_is_covered(&witness, &[]));
     }
 
     #[test]
-    fn prop_z4_more_calls_at_the_site_never_uncover_a_guard(
-        expected in calls(),
-        present in present(),
-        more in present(),
+    fn prop_z4_more_guards_at_the_site_never_uncover_a_guard(
+        witness in shape(),
+        site_guards in shapes(),
+        more in shapes(),
     ) {
-        if resolved_guards_cover(&expected, &present) {
+        if guard_shape_is_covered(&witness, &site_guards) {
             let mut longer = more;
-            longer.extend_from_slice(&present);
-            prop_assert!(resolved_guards_cover(&expected, &longer));
+            longer.extend(site_guards);
+            prop_assert!(guard_shape_is_covered(&witness, &longer));
         }
     }
 
@@ -122,6 +145,39 @@ proptest! {
             every_expected_guard_is_covered(std::slice::from_ref(&witnesses)),
             witnesses.contains(&true)
         );
+    }
+
+    #[test]
+    fn prop_z6_a_covered_guard_has_exactly_the_shape_of_a_guard_at_the_site(
+        witness in shape(),
+        site_guards in shapes(),
+        position in 0_usize..5,
+    ) {
+        if guard_shape_is_covered(&witness, &site_guards) {
+            prop_assert!(site_guards.contains(&witness));
+        }
+        // A site whose only guard is the witness with one more node (a
+        // negation around it, say) does not cover it, and neither does
+        // one whose guard calls another definition.
+        let mut negated = witness.clone();
+        negated.insert(position.min(negated.len()), GuardToken::Syntax(CheckFingerprintNode {
+            kind: CheckNodeKind::UnaryOperator("!".into()),
+            child_count: 1,
+        }));
+        prop_assert!(!guard_shape_is_covered(&witness, &[negated]));
+        let other: Vec<GuardToken> = witness
+            .iter()
+            .map(|token| match token {
+                GuardToken::Resolved { operands, .. } => GuardToken::Resolved {
+                    definition: [9; 16],
+                    operands: *operands,
+                },
+                same => same.clone(),
+            })
+            .collect();
+        if witness.iter().any(is_resolved) {
+            prop_assert!(!guard_shape_is_covered(&witness, &[other]));
+        }
     }
 }
 
@@ -156,10 +212,10 @@ mod with_parser {
         cpg
     }
 
-    /// Four of the six mutations must carry a guard for it to be expected.
+    /// Four of the nine mutations must carry a guard for it to be expected.
     fn analysis(cpg: &CodePropertyGraph) -> AuthzAnalysis {
         let config = AuthzAnalysisConfig {
-            minimum_support: PopulationThreshold::new(4, 6),
+            minimum_support: PopulationThreshold::new(4, 9),
             minimum_population: 5,
             peer_scope: PeerScope::WholeProgram,
             ..AuthzAnalysisConfig::default()
@@ -181,14 +237,16 @@ mod with_parser {
         let cpg = analysed_graph();
         // Four functions guard `db.delete(id)` with `policy.authorize(user)`.
         // `fifth` guards it with `self.policy.authorize(user)`, the same
-        // method written through a field; `sixth` does not guard it.
+        // method written through a field. `sixth` does not guard it.
+        // `seventh` runs it when the check fails, `eighth` calls the check
+        // and discards the answer, and `ninth` also lets user 7 through.
         let before = analysis(&cpg);
         let reported: Vec<&str> = before
             .findings
             .iter()
             .map(|found| function_of(&cpg, found))
             .collect();
-        assert_eq!(reported, ["fifth", "sixth"]);
+        assert_eq!(reported, ["fifth", "sixth", "seventh", "eighth", "ninth"]);
 
         let resolutions =
             join_call_resolutions(&cpg, &facts).expect("the facts describe this source");
@@ -206,8 +264,10 @@ mod with_parser {
             .iter()
             .map(|found| function_of(&cpg, found))
             .collect();
-        // The unguarded mutation is still reported.
-        assert_eq!(kept, ["sixth"]);
+        // Only the site with the peers' check as its condition is set
+        // aside. No guard, a negated check, a discarded check and a
+        // weakened check are all still reported.
+        assert_eq!(kept, ["sixth", "seventh", "eighth", "ninth"]);
         assert_eq!(set_aside, ["fifth"]);
         // Nothing but the findings changes.
         assert_eq!(refined.analysis().analyzed_sites, before.analyzed_sites);

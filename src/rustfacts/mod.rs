@@ -50,8 +50,9 @@ mod uses;
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
 pub use authz::{
-    every_expected_guard_is_covered, refine_authz_with_resolutions, resolved_guards_cover,
-    split_authz_findings, split_by_resolved_guards, RefinedAuthzAnalysis,
+    every_expected_guard_is_covered, guard_shape, guard_shape_is_covered,
+    refine_authz_with_resolutions, split_authz_findings, split_by_resolved_guards, GuardToken,
+    RefinedAuthzAnalysis,
 };
 pub use cancellation::{
     cancellation_drops, cancellation_rows, drop_at_cancellation, DropAtCancellation,

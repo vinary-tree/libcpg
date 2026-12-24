@@ -564,7 +564,7 @@ fn fingerprint(
     Ok(CheckFingerprint { nodes: tape })
 }
 
-fn normalized_kind(
+pub(crate) fn normalized_kind(
     cpg: &CodePropertyGraph,
     node: NodeId,
     max_callee_depth: u32,

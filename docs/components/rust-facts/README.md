@@ -803,9 +803,9 @@ fn exact_edges(facts: &RustUseFacts) -> Vec<(u32, u32)> {
 
 `analyze_missing_authz` finds a state-changing call that lacks a check its
 peers carry. It compares checks by their syntax: the **fingerprint** of a
-guard is the shape of its expression, including the path of each call in
-it. Two calls of one method written through different receivers have
-different fingerprints:
+guard is the list of its nodes in postorder, each named by its kind, with
+a call named by the path of its callee. Two calls of one method written
+through different receivers have different fingerprints:
 
 ```rust
 pub fn fourth(policy: &Admin, db: &mut Store, user: u32, id: u32) {
@@ -828,18 +828,27 @@ impl Service {
 ```
 
 The compiler resolved both `authorize` calls to the same definition.
-`refine_authz_with_resolutions` takes the analysis result and sets a
-finding aside when its site is guarded by calls that reach the same
-definitions as a guard it was expected to carry.
+`refine_authz_with_resolutions` re-reads each guard as a **shape**: the
+same postorder list, except that a call the compiler resolved to exactly
+one definition is named by that definition, and its callee expression
+(`policy.authorize`, `self.policy.authorize`) is left out. Every other
+node keeps the name the syntactic analysis gives it.
 
-Write `$`R(c)`$` for the definition the compiler resolved call `$`c`$`
-to, defined only when it attached an exact resolution. For a finding with
-site `$`s`$`, let `$`P`$` be the definitions reached by the calls under
-the conditions `$`s`$` depends on. A witness `$`w`$` of an expected guard
-(a guard expression at a peer site) is **covered** when
+```text
+guard                          shape (postorder; d is the resolved definition of authorize)
+policy.authorize(user)         Identifier, Unknown(arguments), Resolved(d)
+self.policy.authorize(user)    Identifier, Unknown(arguments), Resolved(d)
+!self.policy.authorize(user)   Identifier, Unknown(arguments), Resolved(d), UnaryOperator(!)
+```
+
+Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. For a finding
+with site `$`s`$`, let `$`C(s)`$` be the **branch conditions** of
+`$`s`$`: the conditions of an `if` or a `while` that `$`s`$` is control
+dependent on. A witness `$`w`$` of an expected guard (a guard at a peer
+site, itself a branch condition) is **covered** when
 
 ```math
-\mathrm{calls}(w) \ne \emptyset \;\land\; \forall c \in \mathrm{calls}(w):\ R(c)\ \text{is defined} \;\land\; R(c) \in P
+\sigma(w)\ \text{names at least one resolved call} \;\land\; \sigma(w)\ \text{names no unresolved call} \;\land\; \exists g \in C(s):\ \sigma(g) = \sigma(w)
 ```
 
 and the finding is set aside when it expects at least one guard and every
@@ -847,24 +856,42 @@ expected guard has a covered witness. The findings set aside are returned
 by `RefinedAuthzAnalysis::refuted_by_resolved_guards`; the rest of the
 analysis result is unchanged.
 
-On the fixture `tests/fixtures/rust-facts/authz.rs` the analysis reports
-`fifth` and `sixth`. With the facts, `fifth` is set aside and `sixth` is
-still reported.
+The fixture `tests/fixtures/rust-facts/authz.rs` has nine functions that
+delete a row. The analysis reports five of them; with the facts, one is
+set aside:
+
+| Function | Guard at the deletion | Without facts | With facts |
+|---|---|---|---|
+| `first` to `fourth` | `if policy.authorize(user)` | not reported | not reported |
+| `fifth` | `if self.policy.authorize(user)` | reported | **set aside** |
+| `sixth` | none | reported | reported |
+| `seventh` | `if !self.policy.authorize(user)` | reported | reported: the shape has a negation |
+| `eighth` | `self.policy.authorize(user);` with the answer discarded | reported | reported: not a branch condition |
+| `ninth` | `if self.policy.authorize(user) \|\| user == 7` | reported | reported: the shape has another operand |
 
 What the rule does and does not establish:
 
-- **It compares which definitions are called, nothing more.** Arguments
-  and the sense of the condition are not compared, so a site guarded by
-  `!policy.authorize(user)` would be set aside too. A finding set aside is
-  one whose site calls the same check. It is not proved authorised, which
-  is why it is returned with its reason instead of being dropped.
+- **Only the callee's spelling is relaxed.** Operators, arguments, field
+  accesses and literals must match as they must in the syntactic
+  analysis. A negated check, a check joined to another condition, a call
+  of a different definition, and a guard that checks a field instead of
+  calling anything are all left reported.
 - **An unresolved call never counts.** A guard call decided at run time
   (`&dyn Policy`) or per instantiation (`impl Policy`) has no single
   resolved definition, and a call written inside a macro call has no
   attached fact. Either leaves the finding in place.
-- **The graph must carry control dependence.** The site's guards are the
-  conditions it is control dependent on (`PdgBuilder::build_all`). Without
-  them no finding is set aside.
+- **The check must be a branch condition.** A call statement whose answer
+  is discarded is not one, and neither is a loop or `match` that merely
+  contains the site.
+- **The branch is not known.** The graph's control-dependence edges do
+  not say whether the site is on the true or the false branch, for the
+  syntactic analysis or for this rule. A deletion in the `else` branch of
+  `if policy.authorize(user)` counts as guarded for both. A finding set
+  aside is one governed by the same check as its peers. It is not proved
+  authorised, which is why it is returned with its reason instead of
+  being dropped.
+- **The graph must carry control dependence** (`PdgBuilder::build_all`).
+  Without it no site has a branch condition and no finding is set aside.
 
 ### Type facts of a variable
 
@@ -1326,7 +1353,7 @@ on the strength of a missing fact.
 | `borrow_check` | a method call moves its receiver | [a borrow fact for the receiver](#a-use-after-a-call-that-only-borrowed-its-receiver) |
 | `borrow_check` | a borrow lasts to the end of its scope | [a loan that is over](#a-borrow-that-ended-around-a-loop) |
 | `borrow_check` | a use of a field uses the whole variable | [facts on different fields](#moves-of-different-fields) |
-| `analyze_missing_authz` | two guards are the same check only if they are spelled alike | [equal resolved definitions](#an-authorization-check-reached-through-another-receiver) |
+| `analyze_missing_authz` | two calls are the same check only if their callees are spelled alike | [a branch condition of the same shape once calls are named by their resolved definitions](#an-authorization-check-reached-through-another-receiver) |
 
 ## Use
 
@@ -1428,7 +1455,7 @@ written statement of the invariant.
 | [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
 | [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
 | [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
-| [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z5: nothing is added and order is kept, a finding is set aside only when every expected guard has a covered witness, a guard with an unresolved call or no call is never covered, without resolved calls at the site nothing is covered, more calls at the site never uncover a guard, a finding that expects no guard remains | `src/rustfacts/authz_tests.rs` |
+| [`RustFactsAuthzRefute.v`](../../../formal/rocq/RustFactsAuthzRefute.v) | Z0–Z6: nothing is added and order is kept, a finding is set aside only when every expected guard has a covered witness, a guard with an unresolved call or no resolved call is never covered, without a guard at the site nothing is covered, more guards at the site never uncover a guard, a finding that expects no guard remains, a covered guard has exactly the shape of a guard at the site | `src/rustfacts/authz_tests.rs` |
 | [`RustFactsCancellation.v`](../../../formal/rocq/RustFactsCancellation.v) | Y0–Y4: every row has a stored fact and a type fact in the suspending body, a type that needs no drop is never listed, without stored or type facts nothing is listed, every stored variable that may need drop is listed, another fact never removes a row | `src/rustfacts/cancellation_tests.rs` |
 | [`RustFactsReceiverRefute.v`](../../../formal/rocq/RustFactsReceiverRefute.v) | X0–X4: nothing is added and order is kept, a finding is set aside only for a borrowed receiver that is the place, a missing fact or a receiver taken by value never refutes, a finding of another kind remains, splitting what remains sets nothing more aside | `src/rustfacts/receivers_tests.rs` |
 | [`RustFactsReconcile.v`](../../../formal/rocq/RustFactsReconcile.v) | M0–M5: every fact is counted once, a fact has no node exactly when no node has its range, the two lists split the compiler-only facts, a family is complete exactly when nothing is compiler-only, totals are sums, a fact joined by two ranges has a node exactly when both do | `src/rustfacts/reconcile_tests.rs` |
