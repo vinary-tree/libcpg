@@ -12,6 +12,7 @@ mod exceptions;
 mod infeasible;
 mod leaks;
 mod missing_check;
+#[cfg(feature = "rust-facts")]
 pub(crate) use missing_check::normalized_kind;
 mod uninit;
 
