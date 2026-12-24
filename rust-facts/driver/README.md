@@ -407,3 +407,43 @@ checker, which consumes the representation the scanner reads
 `tests/resolution.rs` pins, for the fixture, the kind, flags, reached
 definition and candidates of all 38 calls, and the four properties of
 variables of each kind of type. Formal model: `formal/rocq/RustFactsResolution.v` (D0 to D5).
+
+**Loans.** After every body has been scanned, the driver runs the
+compiler's borrow checker (`rustc_borrowck::consumers`) on each item
+together with the closures and async bodies inside it. This must come
+last: borrow checking consumes the Built MIR the scanner reads. A file the
+borrow checker rejects produces no candidate.
+
+For each loan the pass asks the borrow checker for the points at which the
+loan goes out of scope, and computes the points at which it is live as
+those reachable from the borrow without entering one of them
+(`live_points`, invariants N1 to N3). The live extent is the smallest byte
+range containing the borrow expression and the range of every live point
+that is user text (`live_extent`, N4). Unwind blocks are skipped, because
+their spans name whole items; a point inside a macro or desugaring is
+replaced by the place in the user's text that caused it.
+
+```text
+loan shape          span is user text     reported as
+&place              yes                   shared
+&mut place          yes                   mutable
+receiver/argument   yes                   two-phase (activated when the call happens)
+closure capture     yes                   unique
+match guard check   any                   excluded
+any                 no                    excluded
+```
+
+The pass visits at most 16,000,000 program points per file and emits at
+most 8,192 loan rows and 8,192 stored-variable rows; exceeding a limit is
+a resource-limit error, not a partial file.
+
+**Stored variables.** For each coroutine body the pass reads the layout
+the compiler computed (`mir_coroutine_witnesses`) and emits, for each
+suspension, one row per saved slot whose binding is a user identifier.
+Compiler temporaries such as the future being awaited are counted as
+excluded (`classify_stored`, N5).
+
+`tests/loans.rs` pins, for the fixture, the kind, flags and live extent of
+every loan, the variables each await keeps, the per-body counts, and that
+a file with a borrow error yields no facts. Formal model:
+`formal/rocq/RustFactsLoans.v` (N0 to N6).

@@ -4,6 +4,7 @@
 //! attestation remain a separate boundary.
 
 use super::control::{ControlClosure, ControlRows};
+use super::loans::record_loans;
 use super::place_use::{
     CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, UseRows,
     classify_capture, classify_place_event, classify_place_use, count_candidate, wire_path,
@@ -138,7 +139,7 @@ pub(crate) fn local_source_range(
 /// compiler marks as its own desugaring of kind `accepted` directly over
 /// user code. Such a span is not a macro expansion: its bytes are text the
 /// user wrote (the `await` keyword, or the body of an `async fn`).
-fn desugared_source_range(
+pub(crate) fn desugared_source_range(
     tcx: TyCtxt<'_>,
     snapshot: &SourceSnapshot,
     span: rustc_span::Span,
@@ -193,7 +194,7 @@ pub(crate) fn scan(
     let mut control = with_control.then(ControlRows::default);
     let mut uses = with_uses.then(Box::<UseRows>::default);
     let mut total_place_uses = 0usize;
-    for owner in owners {
+    for &owner in &owners {
         if !tcx.is_mir_available(owner.to_def_id()) {
             return Err(DriverError::UnsupportedMode);
         }
@@ -233,11 +234,16 @@ pub(crate) fn scan(
                 .ledgers
                 .try_reserve(1)
                 .map_err(|_| DriverError::ResourceLimit)?;
+            rows.loans
+                .ledgers
+                .try_reserve(1)
+                .map_err(|_| DriverError::ResourceLimit)?;
             for ledgers in [
                 &mut rows.ledgers,
                 &mut rows.event_ledgers,
                 &mut rows.capture_ledgers,
                 &mut rows.resolution.ledgers,
+                &mut rows.loans.ledgers,
             ] {
                 ledgers.push(UseLedger {
                     body: body_id,
@@ -425,6 +431,11 @@ pub(crate) fn scan(
             rows.scan_body(tcx, snapshot, body_id, &mir)?;
         }
         bodies.push(row);
+    }
+    // Every read of Built MIR is complete. Borrow checking, which consumes
+    // it, may run now.
+    if let Some(rows) = &mut uses {
+        record_loans(tcx, snapshot, rows, &owners)?;
     }
     Ok(Inventory {
         visited_bodies: bodies.len(),
@@ -940,6 +951,7 @@ fn encode_place_uses(
             captures: rows.captures,
             capture_ledgers: rows.capture_ledgers,
             resolution: rows.resolution,
+            loans: rows.loans,
         },
         &[trusted],
         &EventLimits::local_test(),

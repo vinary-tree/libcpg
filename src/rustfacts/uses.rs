@@ -31,11 +31,11 @@ use crate::analysis::{
 use crate::graph::{CodePropertyGraph, CpgNodeKind, NodeId, PlaceCapabilityEdgeKind};
 
 use super::{
-    admit_call, admit_candidate, admit_capture, admit_local_type, admit_place_event,
-    admit_suspension, candidate_offsets, match_by_unique_key, refine_with_copy_facts,
-    CallCandidateFact, CallResolutionFact, CaptureFact, FactUnit, JoinRefusal, LocalTypeFact,
-    PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin, SiteRelation,
-    SuspensionFact,
+    admit_call, admit_candidate, admit_capture, admit_loan, admit_local_type, admit_place_event,
+    admit_stored, admit_suspension, candidate_offsets, match_by_unique_key, refine_with_copy_facts,
+    CallCandidateFact, CallResolutionFact, CaptureFact, FactUnit, JoinRefusal, LoanFact,
+    LocalTypeFact, PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin,
+    SiteRelation, StoredVariableFact, SuspensionFact,
 };
 
 pub use libcpg_rust_fact_wire::events::EventLimits as UseWireLimits;
@@ -132,6 +132,8 @@ pub struct RustUseFacts {
     calls: Vec<CallResolutionFact>,
     call_candidates: Vec<CallCandidateFact>,
     local_types: Vec<LocalTypeFact>,
+    loans: Vec<LoanFact>,
+    stored_variables: Vec<StoredVariableFact>,
     body_definitions: Vec<[u8; 16]>,
 }
 
@@ -194,6 +196,20 @@ impl RustUseFacts {
     #[must_use]
     pub fn local_types(&self) -> &[LocalTypeFact] {
         &self.local_types
+    }
+
+    /// Every borrow the borrow checker saw whose expression is text the
+    /// user wrote, in the order the driver reported them.
+    #[must_use]
+    pub fn loans(&self) -> &[LoanFact] {
+        &self.loans
+    }
+
+    /// The variables each suspension keeps in the state of its async
+    /// body, in the order the driver reported them.
+    #[must_use]
+    pub fn stored_variables(&self) -> &[StoredVariableFact] {
+        &self.stored_variables
     }
 
     /// The definition path hash of each body, indexed by body.
@@ -314,6 +330,7 @@ pub fn ingest_published_uses(
         captures: capture_rows,
         suspensions: suspension_rows,
         resolution: resolution_rows,
+        loans: loan_rows,
         ..
     } = events::decode(checked.wire, core::slice::from_ref(&trusted), limits)
         .map_err(RustFactError::Decode)?;
@@ -387,6 +404,21 @@ pub fn ingest_published_uses(
         local_types
             .push(admit_local_type(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
     }
+    let mut loans = Vec::new();
+    loans
+        .try_reserve_exact(loan_rows.loans.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &loan_rows.loans {
+        loans.push(admit_loan(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
+    let mut stored_variables = Vec::new();
+    stored_variables
+        .try_reserve_exact(loan_rows.stored.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &loan_rows.stored {
+        stored_variables
+            .push(admit_stored(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
     let mut body_definitions = Vec::new();
     body_definitions
         .try_reserve_exact(bodies)
@@ -415,6 +447,8 @@ pub fn ingest_published_uses(
         calls,
         call_candidates,
         local_types,
+        loans,
+        stored_variables,
         body_definitions,
     })
 }

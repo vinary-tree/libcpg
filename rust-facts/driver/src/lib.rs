@@ -4,6 +4,7 @@
 //! first-site profile.
 
 extern crate rustc_ast;
+extern crate rustc_borrowck;
 extern crate rustc_driver;
 extern crate rustc_infer;
 extern crate rustc_interface;
@@ -13,10 +14,15 @@ extern crate rustc_span;
 extern crate rustc_trait_selection;
 
 mod control;
+mod loans;
 mod place_use;
 mod publication;
 mod resolution;
 mod structural;
+pub use loans::{
+    BlockShape, LIVE_POINT_CAP, LOAN_ROW_CAP, LoanObservation, LoanPredicate, LoanShape, Point,
+    StoredPredicate, classify_loan, classify_stored, live_extent, live_points, loan_row,
+};
 pub use place_use::{
     CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess,
     classify_capture, classify_place_event, classify_place_use, count_candidate, wire_path,

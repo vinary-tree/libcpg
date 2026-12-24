@@ -1,6 +1,8 @@
 //! Builders shared by the integration tests of the place-use file family.
 #![allow(dead_code)]
 
+use libcpg_rust_fact_wire::loans::LoanRows;
+use libcpg_rust_fact_wire::resolution::ResolutionRows;
 use libcpg_rust_fact_wire::uses::UseLedger;
 use libcpg_rust_fact_wire::{
     Artifact, Body, Input, Ledger, Limits, Source, TrustedSource, receipt, source_manifest_for_one,
@@ -98,4 +100,20 @@ pub fn closing(bodies: impl Iterator<Item = u32> + Clone, excluded: u64) -> Vec<
             }
         })
         .collect()
+}
+
+/// Resolution rows with no row and ledgers that close.
+pub fn no_resolutions() -> ResolutionRows {
+    ResolutionRows {
+        ledgers: closing(core::iter::empty(), 0),
+        ..ResolutionRows::default()
+    }
+}
+
+/// Loan rows with no row and ledgers that close.
+pub fn no_loans() -> LoanRows {
+    LoanRows {
+        ledgers: closing(core::iter::empty(), 0),
+        ..LoanRows::default()
+    }
 }

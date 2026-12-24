@@ -86,7 +86,7 @@ pub struct SuspensionFact {
 }
 
 /// A non-empty byte range inside a source text of `source_bytes` bytes.
-fn source_range(start: u64, end: u64, source_bytes: usize) -> Option<(usize, usize)> {
+pub(super) fn source_range(start: u64, end: u64, source_bytes: usize) -> Option<(usize, usize)> {
     let start = usize::try_from(start).ok()?;
     let end = usize::try_from(end).ok()?;
     (start < end && end <= source_bytes).then_some((start, end))

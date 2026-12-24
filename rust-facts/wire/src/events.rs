@@ -28,6 +28,7 @@
 //! `formal/rocq/RustFactsEventWire.v` (invariants E0 to E7); the byte layout
 //! is documented in `docs/use-v1.md`.
 
+use crate::loans::{self, LoanRows};
 use crate::resolution::{self, ResolutionRows};
 use crate::uses::{
     self, UseArtifact, UseLedger, UseLimits, check_closed_counts, pack_ledger, reserve, u32_at,
@@ -184,6 +185,9 @@ pub struct EventArtifact {
     /// Call resolutions, call candidates and variable type facts, with
     /// their per-body ledgers ([`crate::resolution`]).
     pub resolution: ResolutionRows,
+    /// Loans and the variables each suspension stores, with their
+    /// per-body ledgers ([`crate::loans`]).
+    pub loans: LoanRows,
 }
 
 /// Admission bounds for a file with place events.
@@ -198,6 +202,8 @@ pub struct EventLimits {
     /// Most rows accepted of each resolution kind: calls, candidates and
     /// variable types.
     pub resolutions: usize,
+    /// Most rows accepted of each loan kind: loans and stored variables.
+    pub loans: usize,
 }
 
 impl EventLimits {
@@ -206,12 +212,14 @@ impl EventLimits {
     #[must_use]
     pub const fn local_test() -> Self {
         let mut uses = UseLimits::local_test();
-        uses.base.extensions = 16_384 + 16_384 + 16_384 + 4_096 + 12_288 + 3 * 8_192 + 4_096;
+        uses.base.extensions =
+            16_384 + 16_384 + 16_384 + 4_096 + 12_288 + 3 * 8_192 + 4_096 + 2 * 8_192 + 4_096;
         Self {
             uses,
             events: 16_384,
             captures: 4_096,
             resolutions: 8_192,
+            loans: 8_192,
         }
     }
 }
@@ -438,6 +446,9 @@ pub fn encode(
     {
         return Err(Error::Limit("resolutions"));
     }
+    if artifact.loans.loans.len().max(artifact.loans.stored.len()) > limits.loans {
+        return Err(Error::Limit("loans"));
+    }
     let base = &artifact.uses.base;
     if artifact
         .ledgers
@@ -512,13 +523,21 @@ pub fn encode(
         check_captures_closed(&captures, &capture_ledgers, bodies)?;
         let resolution_frames =
             resolution::frames(resolved, body_map, source.id, bodies, source.byte_length)?;
+        let loan_frames = loans::frames(
+            &artifact.loans,
+            body_map,
+            source.id,
+            bodies,
+            source.byte_length,
+        )?;
         let mut frames = reserve(
             events.len()
                 + ledgers.len()
                 + captures.len()
                 + capture_ledgers.len()
                 + suspensions.len()
-                + resolution_frames.len(),
+                + resolution_frames.len()
+                + loan_frames.len(),
         )?;
         for event in &events {
             frames.push(Extension {
@@ -551,6 +570,7 @@ pub fn encode(
             });
         }
         frames.extend(resolution_frames);
+        frames.extend(loan_frames);
         Ok(frames)
     })
 }
@@ -574,6 +594,7 @@ pub fn decode(
     let mut capture_ledgers = Vec::new();
     let mut suspensions = Vec::new();
     let mut resolved = ResolutionRows::default();
+    let mut loan_rows = LoanRows::default();
     let uses = uses::decode_with(bytes, trusted_sources, &limits.uses, |extension| {
         match extension.tag {
             PLACE_EVENT_TAG => {
@@ -627,6 +648,11 @@ pub fn decode(
                     extension,
                     limits.resolutions,
                     limits.uses.base.bodies,
+                )? && !loans::accept(
+                    &mut loan_rows,
+                    extension,
+                    limits.loans,
+                    limits.uses.base.bodies,
                 )? {
                     return Err(Error::UnsupportedSchema);
                 }
@@ -653,6 +679,7 @@ pub fn decode(
     capture_ledgers.sort_unstable_by_key(|ledger| ledger.body);
     check_captures_closed(&captures, &capture_ledgers, bodies)?;
     resolution::finish(&mut resolved, bodies, source_bytes)?;
+    loans::finish(&mut loan_rows, bodies, source_bytes)?;
     Ok(EventArtifact {
         uses,
         events,
@@ -661,5 +688,6 @@ pub fn decode(
         captures,
         capture_ledgers,
         resolution: resolved,
+        loans: loan_rows,
     })
 }

@@ -9,6 +9,7 @@
 
 pub mod control;
 pub mod events;
+pub mod loans;
 mod model;
 pub mod receipt;
 pub mod resolution;

@@ -17,10 +17,10 @@ change = "a move relation assumed for lack of type evidence is removed when the 
 
 [[consumer]]
 api = "borrow_check"
-facts = "site Copy/Move; place-use field Copy"
+facts = "site Copy/Move; place-use field Copy; loans"
 status = "implemented"
-entry = "rustfacts::borrow_check_with_all_facts"
-change = "a qualified use-after-move finding disappears when it rested only on a move the compiler made a copy (of a whole local or of a field), or when the move and the later use take different fields of one local"
+entry = "rustfacts::borrow_check_with_loan_facts"
+change = "a qualified use-after-move finding disappears when it rested only on a move the compiler made a copy (of a whole local or of a field), or when the move and the later use take different fields of one local; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields of one local"
 
 [[consumer]]
 api = "analyze_effects"
@@ -87,7 +87,7 @@ change = "suspension points of async functions come from the compiler's yield te
 
 [[consumer]]
 api = "atomicity_candidates"
-facts = "coroutine plus drop and storage"
+facts = "coroutine plus drop and storage; loans"
 status = "available"
-entry = "rustfacts::variables_in_scope_across_suspensions"
-change = "a variable in scope across a suspension point is reported from compiler facts, with whether it needs dropping"
+entry = "rustfacts::join_stored_variables"
+change = "the variables each await keeps come from the compiler's layout of the async body, and a reference kept across an await is flagged on its loan; variables_in_scope_across_suspensions remains as an upper bound with whether each variable needs dropping"

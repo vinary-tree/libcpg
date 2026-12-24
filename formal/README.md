@@ -181,6 +181,37 @@ located definition contains the name and every other containing definition
 is strictly larger (G4). A variable is reported as not `Send` only on a
 definite answer (G5).
 
+[`RustFactsLoanWire.v`](rocq/RustFactsLoanWire.v) models the loan frames
+of the place-use file. Decoding returns exactly the encoded rows (B0). A
+loan row is accepted exactly when its kind and flags are registered and
+its live extent contains its borrow expression inside the source (B1). A
+non-empty range outside the live extent shares no byte with the borrow
+expression (B2). Only a two-phase loan carries the activated flag (B3). A
+stored-variable row is accepted exactly when its ranges and flags agree
+(B4). One ledger per body counts both kinds of row (B5), and loan keys and
+stored-variable keys are unique (B6).
+
+[`RustFactsLoans.v`](rocq/RustFactsLoans.v) models the driver's loan pass.
+A loan is excluded exactly when it is a compiler-inserted borrow or its
+expression is not user text (N0). Every point marked live ends a walk from
+the borrow that enters no out-of-scope point (N1), every point at the end
+of such a walk is marked live (N2), and no out-of-scope point is live
+(N3). The live extent contains the borrow and every live range, and each
+of its bounds is one of theirs (N4). A stored variable is emitted exactly
+when its suspension and binding are user text and it is new (N5). Every
+emitted loan row obeys the wire rules (N6).
+
+[`RustFactsLoanJoin.v`](rocq/RustFactsLoanJoin.v) models the libcpg side.
+A loan is admitted exactly when the wire accepts it, unchanged (H0). A
+conflicting-borrow finding is refuted exactly when the earlier borrow has
+at least one loan and every one is over where the later borrow is taken
+(H1), so no loan fact refutes nothing (H2), and a refuted later borrow
+shares no byte with the live extent of any of those loans (H3). Splitting
+findings loses and repeats none, keeps their order, and sets aside only
+conflicting-borrow findings (H4). Every fact is attached or compiler-only,
+never both (H5). Borrows of different fields name places neither of which
+contains the other, in either order (H6).
+
 [`RustFactsChildScan.v`](rocq/RustFactsChildScan.v) models how the driver's
 supervisor lists the child processes of its own process. One pass over the
 per-thread child lists is stable, or observes that a thread exited during

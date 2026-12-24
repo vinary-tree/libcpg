@@ -37,6 +37,7 @@ mod closures;
 mod control;
 mod join;
 mod lifetimes;
+mod loans;
 mod refine;
 mod resolution;
 mod store;
@@ -58,6 +59,13 @@ pub use control::{
 pub use lifetimes::{
     admit_place_event, group_event, join_variable_lifetimes, LifetimeJoin, PlaceEventFact,
     PlaceEventKind, VariableLifetime,
+};
+pub use loans::{
+    admit_loan, admit_stored, borrow_check_with_loan_facts, different_fields_refute,
+    ended_loans_refute, join_loans, join_stored_variables, loan_is_attached,
+    not_send_stored_across_suspensions, place_stored, split_by_different_fields,
+    split_by_ended_loans, split_conflicts, LoanFact, LoanJoin, LoanKind, StoredAcrossSuspension,
+    StoredJoin, StoredVariableFact,
 };
 pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
@@ -87,6 +95,8 @@ mod control_tests;
 mod join_tests;
 #[cfg(test)]
 mod lifetimes_tests;
+#[cfg(test)]
+mod loans_tests;
 #[cfg(test)]
 mod refine_tests;
 #[cfg(test)]

@@ -33,5 +33,13 @@ dereference, a closure call, a function pointer) and variables of types
 with different marker traits. Its recorded label is
 `/var/tmp/libcpg-rf-receipt/fixture/resolution.rs`.
 
-All four fact files were published by one driver executable, whose SHA-256
+`loans.use.complete` is the place-use fact file for `loans.rs`, also
+published with `--publish-use`. Its source exercises where borrows end: a
+borrow that ends at its last use, a reborrow, a two-phase receiver borrow,
+borrows of two fields, borrows around a loop, a reassigned reference, a
+returned reference, a closure capture, an early return, and references and
+values kept across an `.await`. Its recorded label is
+`/var/tmp/libcpg-rf-receipt/fixture/loans.rs`.
+
+All five fact files were published by one driver executable, whose SHA-256
 is `worker.sha256`.

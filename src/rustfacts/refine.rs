@@ -113,6 +113,7 @@ pub struct RefinedBorrowReport {
     violations: Vec<BorrowViolation>,
     applied: Vec<AppliedCopyFact>,
     refuted: Vec<BorrowViolation>,
+    ended: Vec<BorrowViolation>,
 }
 
 impl RefinedBorrowReport {
@@ -127,12 +128,51 @@ impl RefinedBorrowReport {
             violations,
             applied: refined.applied,
             refuted,
+            ended: Vec::new(),
         }
     }
 
+    /// Moves the findings `split` returns first out of
+    /// [`Self::violations`] and into [`Self::refuted_by_ended_loans`];
+    /// the findings it returns second remain.
+    pub(super) fn set_aside_ended_loans(
+        mut self,
+        split: impl FnOnce(Vec<BorrowViolation>) -> (Vec<BorrowViolation>, Vec<BorrowViolation>),
+    ) -> Self {
+        let (ended, kept) = split(core::mem::take(&mut self.violations));
+        self.ended.extend(ended);
+        self.violations = kept;
+        self
+    }
+
+    /// Moves the findings `split` returns first out of
+    /// [`Self::violations`] and into
+    /// [`Self::refuted_by_disjoint_fields`]; the findings it returns
+    /// second remain.
+    pub(super) fn set_aside_disjoint_fields(
+        mut self,
+        split: impl FnOnce(Vec<BorrowViolation>) -> (Vec<BorrowViolation>, Vec<BorrowViolation>),
+    ) -> Self {
+        let (disjoint, kept) = split(core::mem::take(&mut self.violations));
+        self.refuted.extend(disjoint);
+        self.violations = kept;
+        self
+    }
+
+    /// Conflicting-borrow findings the syntactic check made that the
+    /// compiler's loan facts refute: the earlier borrow is over where the
+    /// later one is taken. They are not in [`Self::violations`]. Empty
+    /// unless the report came from
+    /// [`borrow_check_with_loan_facts`](super::borrow_check_with_loan_facts).
+    #[must_use]
+    pub fn refuted_by_ended_loans(&self) -> &[BorrowViolation] {
+        &self.ended
+    }
+
     /// Findings the syntactic check made that compiler facts refute without
-    /// changing the graph: the move and the later use touch different
-    /// fields of the same local. They are not in [`Self::violations`].
+    /// changing the graph: the move and the later use, or the two borrows
+    /// of a conflicting-borrow finding, touch different fields of the same
+    /// local. They are not in [`Self::violations`].
     #[must_use]
     pub fn refuted_by_disjoint_fields(&self) -> &[BorrowViolation] {
         &self.refuted
@@ -247,5 +287,6 @@ pub fn borrow_check_with_facts(
         violations,
         applied: refined.applied,
         refuted: Vec::new(),
+        ended: Vec::new(),
     })
 }

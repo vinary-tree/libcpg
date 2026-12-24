@@ -326,3 +326,66 @@ type cannot implement `Drop`.
 
 Formal model: `formal/rocq/RustFactsResolutionWire.v` (V0 to V7); property
 tests in `tests/resolution.rs`.
+
+## Loan frames
+
+Three further extension frames carry what the borrow checker computed.
+They follow the resolution frames in ascending tag order. Terms: a
+**loan** is one borrow as the borrow checker sees it; its **live extent**
+is the smallest byte range containing the borrow expression and every
+user-written statement at which the loan is live; a **stored variable** is
+one a suspension keeps in the state of its async body.
+
+| Tag | Frame | Size |
+|---|---|---|
+| `0x800C` | loan | 48 |
+| `0x800D` | stored variable | 48 |
+| `0x800E` | loan ledger | as the other ledgers |
+
+### Loan (`0x800C`)
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body |
+| 4 | 4 | loan | the borrow checker's number for the loan in that body |
+| 8 | 4 | source ID | 0 |
+| 12 | 1 | kind | 1 shared, 2 mutable, 3 two-phase mutable, 4 unique |
+| 13 | 1 | flags | bit 0 live at a suspension, bit 1 live at return, bit 2 activated; no other bit |
+| 14 | 2 | padding | 0 |
+| 16 | 8 | borrow start | non-empty range of the borrow expression, inside the source |
+| 24 | 8 | borrow end | |
+| 32 | 8 | live start | at most the borrow start |
+| 40 | 8 | live end | at least the borrow end, at most the source length |
+
+The activated flag is accepted only on a two-phase loan. The key of a row
+is `(body, loan)`.
+
+`Loan::is_over_in(start, end)` answers whether a byte range lies wholly
+outside the live extent: `$`\mathit{end} \le \mathit{live\ start}`$` or
+`$`\mathit{live\ end} \le \mathit{start}`$`.
+
+### Stored variable (`0x800D`)
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body |
+| 4 | 4 | source ID | 0 |
+| 8 | 4 | flags | bit 0: the compiler ignores the variable when deciding auto traits; no other bit |
+| 12 | 4 | padding | 0 |
+| 16 | 8 | suspension start | the range of the suspension point, as in the suspension frame |
+| 24 | 8 | suspension end | |
+| 32 | 8 | declaration start | range of the variable's name where it is bound |
+| 40 | 8 | declaration end | |
+
+The key of a row is `(body, suspension start, declaration start)`.
+
+### Rules across rows
+
+1. Loan keys are unique, and so are stored-variable keys.
+2. Each body has exactly one loan ledger. Its candidate count is the number
+   of loans and stored slots the driver saw in that body, and equals
+   emitted plus excluded; its emitted count equals the number of loan rows
+   plus stored-variable rows of the body.
+
+Formal model: `formal/rocq/RustFactsLoanWire.v` (B0 to B6); property tests
+in `tests/loans.rs`.

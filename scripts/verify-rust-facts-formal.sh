@@ -31,6 +31,9 @@ models=(
     "RustFactsResolutionWire|V|8|12|rust-facts/wire/tests/resolution.rs|rust-facts/wire/src/resolution.rs"
     "RustFactsResolution|D|6|9|rust-facts/driver/tests/resolution.rs|rust-facts/driver/src/resolution.rs"
     "RustFactsCallJoin|G|6|9|src/rustfacts/resolution_tests.rs|src/rustfacts/resolution.rs"
+    "RustFactsLoanWire|B|7|10|rust-facts/wire/tests/loans.rs|rust-facts/wire/src/loans.rs"
+    "RustFactsLoans|N|7|9|rust-facts/driver/tests/loans.rs|rust-facts/driver/src/loans.rs"
+    "RustFactsLoanJoin|H|7|8|src/rustfacts/loans_tests.rs|src/rustfacts/loans.rs"
 )
 
 mkdir -p target/verification

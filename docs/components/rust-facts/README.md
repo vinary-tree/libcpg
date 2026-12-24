@@ -310,10 +310,12 @@ effect analysis needs to tell a reading call from a mutating one.
 
 ### What does not change
 
-Borrow facts remove no finding. A file the driver accepts has already
-passed the compiler's borrow checker, and these rows carry no borrow
-lifetimes; removing a false conflicting-borrow finding needs the
-borrow-region facts, which the driver does not publish yet.
+A borrow row says where a borrow starts and of which place, not how long
+it lasts, so on its own it removes no finding. The
+[loan facts](#when-a-borrow-ends) add the extent over which each borrow is
+live; with both, `borrow_check_with_loan_facts` sets aside a
+conflicting-borrow finding when the earlier borrow is over, or when the
+two borrows take different fields.
 
 ## Storage and drop points
 
@@ -541,9 +543,9 @@ So the result is an upper bound: every variable that holds a value across
 the suspension is listed, and some listed variables no longer hold one.
 Deciding that a variable was moved on every path to the suspension needs
 the control-flow facts and the Move facts together; that refinement is not
-part of this query. The exact set of values a coroutine stores across each
-suspension exists in the compiler only after borrow checking, and the
-driver reads the compiler's representation before that phase.
+part of this query. The exact set of variables an async body stores across
+each suspension comes from a later compiler phase; it is reported by
+[`join_stored_variables`](#what-an-await-keeps).
 
 ## Which definition a call reaches
 
@@ -797,6 +799,8 @@ suspends, is `DoesNotHold`. An `Undecided` answer is never reported.
 
 The list inherits the bound of the in-scope rule: a variable whose value
 was moved out before the await is still listed.
+[`not_send_stored_across_suspensions`](#what-an-await-keeps) starts from
+the variables the compiler stores instead.
 
 ### What this family does not carry
 
@@ -808,9 +812,202 @@ was moved out before the await is still listed.
 - **Coercions and adjustments.** The automatic borrows and dereferences
   the compiler inserts around a receiver are not reported as rows; the
   receiver's borrow mode is in the [place-use rows](#how-a-method-call-takes-its-receiver).
-- **`Send` of a future.** Asking it would run the borrow checker, which
-  consumes the representation the driver reads. It belongs to the
-  borrow-region family.
+- **`Send` of a future.** The type rows do not answer it for a variable
+  that holds a future. The variables that decide it are listed by the
+  [loan family](#what-an-await-keeps).
+
+## When a borrow ends
+
+Syntax shows where a borrow starts. Where it ends is decided by the
+compiler's region inference, so the syntactic check has to guess: it keeps
+a borrow alive for as long as any later use of the variable holding the
+reference can be reached. That guess is wrong in two common shapes, and
+both produce a conflicting-borrow finding on code the compiler accepts.
+
+![From the borrow checker's loans to a refuted finding](../../diagrams/rust-facts-loans.svg)
+
+### Terms
+
+- **Loan**: one borrow as the borrow checker sees it: the place borrowed,
+  how (shared or mutable), and the program points at which it is live.
+- **Live**: a loan is live at a point when the reference it created, or a
+  reference derived from it, may still be used later.
+- **Live extent**: the smallest byte range of the source that contains the
+  borrow expression and every user-written statement at which the loan is
+  live. It is a range, so it can cover text between two live statements.
+- **Over in a range**: a loan is over in a byte range when the range lies
+  wholly outside the live extent. No statement in such a range runs while
+  the loan is live.
+- **Two-phase loan**: the mutable borrow of a method call's receiver. It
+  is *reserved* when the receiver is evaluated and *activated* when the
+  call happens, so the arguments in between may still read the receiver
+  (`values.push(values.len())`).
+- **Stored variable**: a variable the compiler keeps in the state of an
+  async body across one of its suspension points.
+
+### What the driver reports for each loan
+
+The driver runs the compiler's borrow checker after it has finished
+reading every body, because borrow checking consumes the form of the code
+the other families are read from. A file the borrow checker rejects yields
+no fact file at all.
+
+For each loan whose borrow expression is text the user wrote, a row holds:
+
+| Field | Meaning |
+|---|---|
+| kind | shared, mutable, two-phase mutable, or unique (the exclusive borrow a closure takes) |
+| borrow range | the byte range of the borrow expression: `&text`, `&mut pair.left`, or the receiver `values` of `values.push(1)` |
+| live extent | defined above; always contains the borrow range |
+| live at a suspension | the loan is live at an `.await` of its body |
+| live at return | the loan is live when its body returns: the reference escapes |
+| activated | a two-phase loan that the body makes exclusive |
+
+Borrows the compiler inserts for itself (the iterator of a `for` loop, the
+future being awaited, the checks of a `match`) are counted in the body's
+ledger as excluded and not reported.
+
+The live extent is computed from the borrow checker's own answer. The
+borrow checker gives, for each loan, the points at which it *goes out of
+scope*. The live points are the points control can reach from the borrow
+without entering one of those:
+
+```text
+live_points(borrow, ended):
+    live    <- {}
+    pending <- [borrow]
+    while pending is not empty:
+        point <- pending.pop()
+        for next in successors(point):          # next statement, or the targets of a jump
+            if next is in ended:  continue      # the loan is over from here on
+            if next is not in live:
+                live.add(next); pending.push(next)
+    return live
+
+live_extent(borrow_range, live):
+    extent <- borrow_range
+    for point in live, skipping compiler-written unwind code:
+        extent <- smallest range containing extent and the range of point
+    return extent
+```
+
+In interval terms, with the borrow at `$`[s, e)`$` and the live statements
+at `$`[s_i, e_i)`$`, the extent is
+`$`[\min(s, \min_i s_i),\ \max(e, \max_i e_i))`$`.
+
+### A borrow that ended around a loop
+
+```rust
+pub fn alternating(mut values: Vec<u32>) -> u32 {
+    let mut total = 0;
+    for index in 0..3 {
+        let last = &values;
+        total += last.len() as u32;
+        let edit = &mut values;
+        edit.push(index);
+    }
+    total
+}
+```
+
+The syntactic check sees `last` used again on the next iteration, which is
+reachable from `&mut values`, and reports a conflict between `&values` and
+`&mut values`. The compiler's loan for `&values` has the live extent
+`last = &values; total += last.len() as u32`, which ends before
+`&mut values` starts.
+
+`borrow_check_with_loan_facts` sets a conflicting-borrow finding aside when
+the earlier borrow has at least one loan and the later borrow lies outside
+the live extent of every one of them. Such findings are listed by
+`refuted_by_ended_loans()`.
+
+| Check | `alternating` |
+|---|---|
+| `borrow_check` (syntax only) | 1 conflicting borrow |
+| `borrow_check_with_all_facts` | 1 conflicting borrow: both borrows are of all of `values` |
+| `borrow_check_with_loan_facts` | none; 1 listed by `refuted_by_ended_loans()` |
+
+The rule is one-sided. An extent is a range, so it can be larger than the
+set of statements at which the loan is live, and a larger extent only
+makes the rule refuse to act. A finding with no loan fact for its earlier
+borrow is always kept.
+
+### Borrows of two fields
+
+```rust
+pub fn fields(mut pair: Pair) -> usize {
+    let left = &mut pair.left;
+    let right = &pair.right;
+    left.push_str(right);
+    pair.left.len()
+}
+```
+
+Here both loans are live together, so the first rule does not apply. The
+place-use rows say that the two borrows start from the same variable and
+take the paths `.0` and `.1`. Two paths that first differ at two field
+steps name places that do not overlap, so the borrows cannot conflict
+whatever their kinds. `borrow_check_with_loan_facts` adds such a finding to
+`refuted_by_disjoint_fields()`, next to the
+[moves of different fields](#moves-of-different-fields).
+
+### What an await keeps
+
+For each `.await` the driver reports the variables the compiler lays out
+in the state of the async body. `join_stored_variables` attaches each to
+its suspension fact and to the identifier node of its binding.
+
+```rust
+pub async fn pending() -> u32 {
+    let future = leaf();
+    future.await
+}
+
+pub async fn holds_shared(shared: Rc<u32>) -> u32 {
+    let kept = Rc::clone(&shared);
+    let value = leaf().await;
+    value + *kept
+}
+```
+
+| Await | In scope ([upper bound](#which-variables-are-in-scope-across-a-suspension)) | Stored |
+|---|---|---|
+| `future.await` | `future` | nothing: the await consumes `future` |
+| `leaf().await` in `holds_shared` | `shared`, `kept` | `shared`, `kept` (`shared` is not read again, but must be dropped when the body ends) |
+
+`not_send_stored_across_suspensions` reports the stored variables whose
+type is not `Send`. Because the list is the compiler's own, it is also the
+list that decides whether the future is `Send`.
+
+One case looks surprising and is correct: a variable that was borrowed and
+then moved before the await is still stored.
+
+```rust
+pub async fn moved_before(text: String) -> usize {
+    let length = text.len();
+    drop(text);
+    leaf().await;
+    length
+}
+```
+
+The compiler keeps the slot of `text` because it was borrowed by
+`text.len()`, and it does count that slot when it decides whether the
+future is `Send`. The query reports what the compiler does, not what a
+more precise analysis could conclude.
+
+### What this family does not carry
+
+- **Which place a loan borrows.** The loan row has the borrow expression's
+  range; the place and its field path are in the
+  [place-use row](#field-uses-and-borrows) with the same range.
+- **Regions and outlives constraints.** Only their consequence, the live
+  extent, is reported.
+- **The exact set of live statements.** The extent is their enclosing
+  range.
+- **Borrows inside macro expansions.** They are counted as excluded.
+- **Lifetimes across functions.** A loan that is live at return is flagged;
+  what the caller may do with the returned reference is not reported.
 
 ## Holding facts for many files
 
@@ -941,6 +1138,9 @@ written statement of the invariant.
 | [`RustFactsResolutionWire.v`](../../../formal/rocq/RustFactsResolutionWire.v) | V0–V7: the call, candidate and variable-type row layouts and acceptance rules; candidates numbered without gaps; one ledger per body | `rust-facts/wire/tests/resolution.rs` |
 | [`RustFactsResolution.v`](../../../formal/rocq/RustFactsResolution.v) | D0–D5: the driver's classification of a call from the compiler's selection, the completeness flag, undecided types, every emitted row obeys the rules of its kind | `rust-facts/driver/tests/resolution.rs` |
 | [`RustFactsCallJoin.v`](../../../formal/rocq/RustFactsCallJoin.v) | G0–G5: each call gets exactly its own candidates, an exact call is one definition or elsewhere, a list is complete only when flagged and fully located, the located definition is the smallest containing one, only a definite answer is reported as not `Send` | `src/rustfacts/resolution_tests.rs` |
+| [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
+| [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
+| [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
 | [`RustFactsChildScan.v`](../../../formal/rocq/RustFactsChildScan.v) | Q0–Q2: the supervisor's child-process list comes only from a stable scan, within a bound | `rust-facts/driver/src/publication.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
@@ -982,7 +1182,7 @@ Build output goes to `target/verification/rust-facts` (override with
 |---|---|
 | Wire and receipt formats | [`rust-facts/wire`](../../../rust-facts/wire/README.md) |
 | Compiler driver | [`rust-facts/driver`](../../../rust-facts/driver/README.md) |
-| libcpg side (ingest, join, refine, control, call resolution) | `src/rustfacts/` |
+| libcpg side (ingest, join, refine, control, call resolution, loans) | `src/rustfacts/` |
 | Formal models | `formal/rocq/RustFacts*.v` |
 | Real driver output used in tests | `tests/fixtures/rust-facts/` |
 | Which analyses benefit | [consumer map](consumer-map.md) |

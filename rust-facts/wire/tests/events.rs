@@ -8,12 +8,11 @@ use libcpg_rust_fact_wire::events::{
     PLACE_EVENT_BYTES, PLACE_EVENT_TAG, PlaceEvent, Suspension, decode, encode, validate_capture,
     validate_event, validate_suspension,
 };
-use libcpg_rust_fact_wire::resolution::ResolutionRows;
 use libcpg_rust_fact_wire::uses::{self, UseArtifact, UseLedger, UseLimits};
 use proptest::prelude::*;
 
 mod support;
-use support::{SOURCE_BYTES, base, closing, trusted};
+use support::{SOURCE_BYTES, base, closing, no_loans, no_resolutions, trusted};
 
 fn artifact(events: Vec<PlaceEvent>, ledgers: Vec<UseLedger>) -> EventArtifact {
     EventArtifact {
@@ -27,10 +26,8 @@ fn artifact(events: Vec<PlaceEvent>, ledgers: Vec<UseLedger>) -> EventArtifact {
         suspensions: vec![],
         captures: vec![],
         capture_ledgers: closing(core::iter::empty(), 0),
-        resolution: ResolutionRows {
-            ledgers: closing(core::iter::empty(), 0),
-            ..ResolutionRows::default()
-        },
+        resolution: no_resolutions(),
+        loans: no_loans(),
     }
 }
 
@@ -481,6 +478,7 @@ fn caller_body_ids_are_made_canonical() {
         },
     ];
     value.resolution.ledgers = value.capture_ledgers.clone();
+    value.loans.ledgers = value.capture_ledgers.clone();
     let bytes = bytes_of(&value).expect("caller IDs encode");
     let decoded = decode(&bytes, &[trusted()], &EventLimits::local_test()).expect("decodes");
     // Body 9 has the smaller definition hash, so it is canonical body 0.

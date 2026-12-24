@@ -15,7 +15,7 @@ use libcpg_rust_fact_wire::uses::{UseArtifact, UseLedger};
 use proptest::prelude::*;
 
 mod support;
-use support::{SOURCE_BYTES, base, closing, trusted};
+use support::{SOURCE_BYTES, base, closing, no_loans, trusted};
 
 const DECLARED: [u8; 16] = [0x11; 16];
 const IMPLEMENTED: [u8; 16] = [0x22; 16];
@@ -35,6 +35,7 @@ fn artifact(resolution: ResolutionRows) -> EventArtifact {
         captures: vec![],
         capture_ledgers: empty(),
         resolution,
+        loans: no_loans(),
     }
 }
 
@@ -535,7 +536,7 @@ fn golden_resolution_frame_layout() {
         .extensions
         .iter()
         .map(|extension| extension.tag)
-        .filter(|tag| *tag >= CALL_TAG)
+        .filter(|tag| (CALL_TAG..=LOCAL_TYPE_TAG).contains(tag))
         .collect();
     assert_eq!(
         tags,

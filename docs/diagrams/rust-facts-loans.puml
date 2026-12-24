@@ -1,0 +1,64 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title When a borrow ends, and what an await keeps, from compiler facts
+
+|Pinned driver|
+start
+:Finish reading every body's pre-borrow-check form\n(place uses, events, captures, calls); <<#DBE4FF>>
+:Run the compiler's borrow checker on each item\nand the closures and async bodies inside it; <<#DBE4FF>>
+if (borrow checker accepts the file?) then (no)
+  :No fact file; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:For each loan: the borrow expression, its kind,\nand the points where it goes out of scope; <<#DBE4FF>>
+if (compiler-inserted borrow, or\nexpression is not user text?) then (yes)
+  :Count as excluded; <<#F1F3F5>>
+else (no)
+  :Live points = points reachable from the borrow\nwithout entering an out-of-scope point; <<#DBE4FF>>
+  :Live extent = smallest byte range containing the borrow\nand every user-written statement at a live point; <<#DBE4FF>>
+  :Flags: live at an await, live at return,\ntwo-phase loan activated; <<#DBE4FF>>
+endif
+:For each await of an async body: the variables\nthe compiler lays out in the future's state; <<#DBE4FF>>
+:Publish loan rows (0x800C), stored-variable rows (0x800D)\nand one ledger per body (0x800E); <<#DBE4FF>>
+
+|rustfacts::ingest_published_uses|
+if (receipt and rows valid for this exact source,\nevery extent contains its borrow?) then (no)
+  :RustFactError; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:RustUseFacts: loans(), stored_variables(); <<#C3FAE8>>
+
+|rustfacts::join_loans / join_stored_variables|
+if (graph carries the source\nthe facts describe?) then (no)
+  :JoinRefusal; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Loan -> the borrow expression node with exactly its range; <<#E5DBFF>>
+:Stored variable -> its suspension fact and\nthe identifier node of its binding; <<#E5DBFF>>
+
+|rustfacts::borrow_check_with_loan_facts|
+:Syntactic conflicting-borrow finding:\nearlier borrow E, later borrow L; <<#FFF3BF>>
+if (E has loans, and L lies outside\nthe live extent of every one?) then (yes)
+  :Set aside: refuted_by_ended_loans(); <<#B2F2BB>>
+elseif (E and L borrow different fields\nof one variable?) then (yes)
+  :Set aside: refuted_by_disjoint_fields(); <<#B2F2BB>>
+else (no)
+  :Kept in violations(); <<#FFF3BF>>
+endif
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#DBE4FF> | produced by the compiler driver |
+  | <#E5DBFF> | pairing by byte range |
+  | <#C3FAE8> | verified intermediate value |
+  | <#B2F2BB> | finding the compiler's facts refute, valid for this build only |
+  | <#FFF3BF> | finding of the syntactic check |
+  | <#F1F3F5> | counted, not reported |
+  | <#FFC9C9> | typed refusal, nothing returned |
+end legend
+@enduml

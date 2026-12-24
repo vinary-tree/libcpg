@@ -25,7 +25,7 @@ libcpg item, so the map cannot drift from the code silently.
 | Analysis | Fact family | Status | Observable change |
 |---|---|---|---|
 | `place_capability_graph` | site Copy/Move, field Copy | implemented (`rustfacts::place_capability_graph_with_all_facts`) | a move assumed for lack of type evidence is removed when the compiler copied the operand |
-| `borrow_check` | site Copy/Move, field Copy | implemented (`rustfacts::borrow_check_with_all_facts`) | a qualified use-after-move finding resting only on such a move disappears |
+| `borrow_check` | site Copy/Move, field Copy, loans | implemented (`rustfacts::borrow_check_with_loan_facts`) | a qualified use-after-move finding resting only on such a move disappears; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields |
 | `analyze_effects` | control: unwind action | facts available (`rustfacts::control_summary`) | whether any terminator of a function can unwind in this build, including compiler-inserted assertions |
 | `analyze_exception_flow` | control: unwind action per call | facts available (`rustfacts::join_calls`) | whether a panic in a callee enters cleanup, leaves the caller, or aborts |
 | `resolve_calls` | control: call class; trait resolution | facts available (`rustfacts::join_calls`, `rustfacts::join_call_resolutions`) | a call is known to be declared or indirect, and which definition the compiler resolved it to |
@@ -35,7 +35,7 @@ libcpg item, so the map cannot drift from the code silently.
 | `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
 | `communication_deadlocks` | trait resolution, drop and storage | available (`rustfacts::join_call_resolutions`, `rustfacts::join_variable_lifetimes`) | a user method named `lock` is not a lock; a guard ends at its drop point |
 | `may_happen_in_parallel` | coroutine: suspension points | available (`rustfacts::join_suspensions`) | suspension points come from compiler yield terminators, attached to their await nodes |
-| `atomicity_candidates` | coroutine, drop and storage | available (`rustfacts::variables_in_scope_across_suspensions`) | a variable in scope across a suspension point is reported, with whether it needs dropping (a guard) |
+| `atomicity_candidates` | coroutine, drop and storage, loans | available (`rustfacts::join_stored_variables`, `rustfacts::variables_in_scope_across_suspensions`) | the variables an await keeps come from the compiler's layout of the async body; a reference kept across an await is flagged on its loan; the in-scope list remains as an upper bound, with whether each variable needs dropping |
 
 "Facts available" means libcpg ingests and joins the facts, and a caller can
 read them next to the analysis result, but the analysis itself does not yet
@@ -62,9 +62,8 @@ prove:
 ## Families the driver does not produce yet
 
 The driver today reports uses of locals and of field paths, source-level
-borrows, and the control skeleton. Borrow rows carry no lifetimes, so they
-remove no finding yet; they do say how each method call takes its receiver
-(`UseJoin::receiver_mode_at`). The same file gives each variable's storage
+borrows, and the control skeleton. Borrow rows say how each method call
+takes its receiver (`UseJoin::receiver_mode_at`). The same file gives each variable's storage
 and drop points (`join_variable_lifetimes`), before drop elaboration, what
 each closure captures and how (`join_captures`), and where async bodies
 may suspend (`join_suspensions`). It also says which definition each call
@@ -72,9 +71,15 @@ reaches (`join_call_resolutions`) and whether each variable's type is
 `Copy`, `Send` and `Sync` and needs dropping (`join_local_types`);
 `not_send_across_suspensions` combines the last two.
 
-Borrow and region facts (loans and their extents) are a further family;
-their consumer is the conflicting-borrow half of `borrow_check`. The same
-compiler phase also yields the exact set of variables a coroutine stores
-across each suspension; until then
-`variables_in_scope_across_suspensions` reports the variables in scope,
-which includes any whose value was moved out earlier.
+Loan facts give the extent over which each borrow is live
+(`join_loans`); their consumer is the conflicting-borrow half of
+`borrow_check` (`borrow_check_with_loan_facts`). The same compiler phase
+gives the variables an async body stores across each suspension
+(`join_stored_variables`), which is the compiler's own list;
+`variables_in_scope_across_suspensions` remains as the upper bound that
+needs no borrow checking. `not_send_stored_across_suspensions` reports the
+stored variables that are not `Send`.
+
+Not produced: regions and outlives constraints themselves, the set of
+live statements of a loan (only its enclosing range), and facts for
+borrows inside macro expansions.

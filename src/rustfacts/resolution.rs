@@ -605,7 +605,7 @@ impl LocalTypeJoin {
 /// Whether a node is the name of a binding: an identifier, or the `self`
 /// of a method's receiver parameter (which the Rust frontend records as an
 /// unclassified node of syntax kind `self`).
-fn is_binding_name(kind: &CpgNodeKind) -> bool {
+pub(super) fn is_binding_name(kind: &CpgNodeKind) -> bool {
     match kind {
         CpgNodeKind::Identifier { .. } => true,
         CpgNodeKind::Unknown { kind } => &**kind == "self",
@@ -688,22 +688,39 @@ pub fn not_send_across_suspensions(
     types: &LocalTypeJoin,
     facts: &RustUseFacts,
 ) -> Result<Vec<NotSendAcrossSuspension>, JoinRefusal> {
+    not_send_among(
+        scopes
+            .iter()
+            .map(|scope| (scope.suspension, scope.declaration)),
+        types,
+        facts,
+    )
+}
+
+/// The `(suspension, binding)` pairs of `kept` whose binding has, in the
+/// suspending body, a type that is not `Send`, ordered by suspension and
+/// then declaration node.
+pub(super) fn not_send_among(
+    kept: impl IntoIterator<Item = (usize, NodeId)>,
+    types: &LocalTypeJoin,
+    facts: &RustUseFacts,
+) -> Result<Vec<NotSendAcrossSuspension>, JoinRefusal> {
     if types.unit() != facts.unit() {
         return Err(JoinRefusal::SourceMismatch);
     }
     let suspensions = facts.suspensions();
     let local_types = facts.local_types();
     let mut found = Vec::new();
-    for scope in scopes {
-        let Some(point) = suspensions.get(scope.suspension) else {
+    for (suspension, declaration) in kept {
+        let Some(point) = suspensions.get(suspension) else {
             continue;
         };
-        for &(_, fact) in types.types_of(scope.declaration) {
+        for &(_, fact) in types.types_of(declaration) {
             let local = &local_types[fact];
             if local.body == point.body && withholds_send(local.send) {
                 found.push(NotSendAcrossSuspension {
-                    suspension: scope.suspension,
-                    declaration: scope.declaration,
+                    suspension,
+                    declaration,
                     local_type: fact,
                 });
             }
