@@ -828,24 +828,35 @@ impl Service {
 ```
 
 The compiler resolved both `authorize` calls to the same definition.
-`refine_authz_with_resolutions` re-reads each guard as a **shape**: the
-same postorder list, except that a call the compiler resolved to exactly
-one definition is named by that definition, and its callee expression
-(`policy.authorize`, `self.policy.authorize`) is left out. Every other
-node keeps the name the syntactic analysis gives it.
+`refine_authz_with_resolutions` re-reads each guard as a **shape**: a
+postorder list of its nodes in which each node is named as follows.
+
+| Node | Name in the shape | Why |
+|---|---|---|
+| call the compiler resolved to exactly one definition | `Resolved(d)`, the definition | this is the one place the spelling is relaxed |
+| callee expression of such a call, when it is only a path of names (`policy.authorize`, `self.policy.authorize`) | left out | the definition already says what is called |
+| callee expression that contains anything else, such as a call (`self.other().authorize`) | kept, node by node | a call inside the receiver must not be hidden |
+| any other call | `UnresolvedCall` | a shape containing one never covers |
+| identifier the graph links to a function parameter | `Parameter` | peers name their parameters differently |
+| any other identifier (a constant, `Ok`, `Err`, a `let` binding) | `Name(text)` | `GUEST` and `ADMIN` are different checks |
+| literal | `Literal(text)` | the source text, so `7u32` and `0` differ |
+| every other node (operators, field accesses, argument lists) | its syntactic fingerprint | unchanged |
 
 ```text
 guard                          shape (postorder; d is the resolved definition of authorize)
-policy.authorize(user)         Identifier, Unknown(arguments), Resolved(d)
-self.policy.authorize(user)    Identifier, Unknown(arguments), Resolved(d)
-!self.policy.authorize(user)   Identifier, Unknown(arguments), Resolved(d), UnaryOperator(!)
+policy.authorize(user)         Parameter, Unknown(arguments), Resolved(d)
+self.policy.authorize(user)    Parameter, Unknown(arguments), Resolved(d)
+!self.policy.authorize(user)   Parameter, Unknown(arguments), Resolved(d), UnaryOperator(!)
+self.policy.authorize(GUEST)   Name(GUEST), Unknown(arguments), Resolved(d)
 ```
 
-Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. For a finding
-with site `$`s`$`, let `$`C(s)`$` be the **branch conditions** of
-`$`s`$`: the conditions of an `if` or a `while` that `$`s`$` is control
-dependent on. A witness `$`w`$` of an expected guard (a guard at a peer
-site, itself a branch condition) is **covered** when
+Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. A site **runs
+when `$`g`$` holds** when `$`g`$` is the condition of an `if` or a
+`while` and the site lies in the block that statement runs on a true
+answer. For a finding with site `$`s`$`, let `$`C(s)`$` be the
+conditions `$`s`$` is control dependent on and runs when they hold. A
+witness `$`w`$` of an expected guard (a guard at a peer site) is
+**covered** when some peer site runs when `$`w`$` holds and
 
 ```math
 \sigma(w)\ \text{names at least one resolved call} \;\land\; \sigma(w)\ \text{names no unresolved call} \;\land\; \exists g \in C(s):\ \sigma(g) = \sigma(w)
@@ -856,42 +867,56 @@ expected guard has a covered witness. The findings set aside are returned
 by `RefinedAuthzAnalysis::refuted_by_resolved_guards`; the rest of the
 analysis result is unchanged.
 
-The fixture `tests/fixtures/rust-facts/authz.rs` has nine functions that
-delete a row. The analysis reports five of them; with the facts, one is
-set aside:
+The fixture `tests/fixtures/rust-facts/authz.rs` has fifteen functions
+that delete a row. The analysis reports ten of them; with the facts, one
+is set aside:
 
 | Function | Guard at the deletion | Without facts | With facts |
 |---|---|---|---|
-| `first` to `fourth` | `if policy.authorize(user)` | not reported | not reported |
+| `baseline`, `first` to `fourth` | `if policy.authorize(user)` | not reported | not reported |
 | `fifth` | `if self.policy.authorize(user)` | reported | **set aside** |
 | `sixth` | none | reported | reported |
 | `seventh` | `if !self.policy.authorize(user)` | reported | reported: the shape has a negation |
-| `eighth` | `self.policy.authorize(user);` with the answer discarded | reported | reported: not a branch condition |
+| `eighth` | `self.policy.authorize(user);` with the answer discarded | reported | reported: not a condition |
 | `ninth` | `if self.policy.authorize(user) \|\| user == 7` | reported | reported: the shape has another operand |
+| `tenth` | deletion in the `else` branch of the check | reported | reported: does not run when the check holds |
+| `eleventh` | `if self.policy.authorize(GUEST)` | reported | reported: a constant, not a parameter |
+| `twelfth` | `if self.policy.authorize(7u32)` | reported | reported: a literal, not a parameter |
+| `thirteenth` | `if self.other().authorize(user)` | reported | reported: the receiver contains a call |
+| `fourteenth` | `if !self.policy.authorize(user) { return; }` before the deletion | reported | reported: not in the block run when a condition holds |
+
+`thirteenth` and `fourteenth` are guarded correctly and stay reported.
+The rule accepts only what it can compare node for node, so it leaves
+some false findings in place and removes no true one that the cases
+above describe.
 
 What the rule does and does not establish:
 
-- **Only the callee's spelling is relaxed.** Operators, arguments, field
-  accesses and literals must match as they must in the syntactic
-  analysis. A negated check, a check joined to another condition, a call
-  of a different definition, and a guard that checks a field instead of
-  calling anything are all left reported.
+- **Only the callee path of a resolved call is relaxed.** Operators,
+  arguments, field accesses, names and literals must match. A negated
+  check, a check joined to another condition, a check of another
+  constant, a call of a different definition, and a guard that checks a
+  field instead of calling anything are all left reported.
 - **An unresolved call never counts.** A guard call decided at run time
   (`&dyn Policy`) or per instantiation (`impl Policy`) has no single
   resolved definition, and a call written inside a macro call has no
   attached fact. Either leaves the finding in place.
-- **The check must be a branch condition.** A call statement whose answer
-  is discarded is not one, and neither is a loop or `match` that merely
-  contains the site.
-- **The branch is not known.** The graph's control-dependence edges do
-  not say whether the site is on the true or the false branch, for the
-  syntactic analysis or for this rule. A deletion in the `else` branch of
-  `if policy.authorize(user)` counts as guarded for both. A finding set
-  aside is one governed by the same check as its peers. It is not proved
+- **The site must run when the check holds.** The graph's
+  control-dependence edges do not say which branch a site is on, so the
+  rule reads it from the syntax: the site must lie in the block an `if`
+  or `while` runs on a true answer, and so must a peer site for the
+  witness. The `else` branch, code after an early return, a loop or
+  `match` that merely contains the site, and a call statement whose
+  answer is discarded do not qualify.
+- **Which parameter is passed is not compared.** `authorize(user)` and
+  `authorize(id)` have the same shape when both are parameters, as they
+  have the same fingerprint in the syntactic analysis.
+- **The check itself is not analysed.** A finding set aside is one whose
+  site runs under the same check as its peers. It is not proved
   authorised, which is why it is returned with its reason instead of
   being dropped.
 - **The graph must carry control dependence** (`PdgBuilder::build_all`).
-  Without it no site has a branch condition and no finding is set aside.
+  Without it no site has a condition and no finding is set aside.
 
 ### Type facts of a variable
 
@@ -1353,7 +1378,7 @@ on the strength of a missing fact.
 | `borrow_check` | a method call moves its receiver | [a borrow fact for the receiver](#a-use-after-a-call-that-only-borrowed-its-receiver) |
 | `borrow_check` | a borrow lasts to the end of its scope | [a loan that is over](#a-borrow-that-ended-around-a-loop) |
 | `borrow_check` | a use of a field uses the whole variable | [facts on different fields](#moves-of-different-fields) |
-| `analyze_missing_authz` | two calls are the same check only if their callees are spelled alike | [a branch condition of the same shape once calls are named by their resolved definitions](#an-authorization-check-reached-through-another-receiver) |
+| `analyze_missing_authz` | two calls are the same check only if their callees are spelled alike | [a condition of the same shape, once calls are named by their resolved definitions, on whose true branch the site lies](#an-authorization-check-reached-through-another-receiver) |
 
 ## Use
 

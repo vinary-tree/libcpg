@@ -55,7 +55,7 @@ api = "analyze_missing_authz"
 facts = "trait resolution: resolved callee per call"
 status = "implemented"
 entry = "rustfacts::refine_authz_with_resolutions"
-change = "a missing-check finding is set aside when a branch condition at its site has exactly the shape of the guard its peers carry once each resolved call is named by its definition, such as the same method called through another receiver; a negated, weakened, discarded or different check stays reported"
+change = "a missing-check finding is set aside when its site lies on the true branch of a condition that has exactly the shape of the guard its peers carry once each resolved call is named by its definition, such as the same method called through another receiver; a negated, weakened, discarded or different check, and a site on the else branch, stay reported"
 
 [[consumer]]
 api = "analyze_resource_leaks"

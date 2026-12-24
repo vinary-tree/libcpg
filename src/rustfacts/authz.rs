@@ -12,10 +12,16 @@
 //! re-reads a guard with each exactly resolved call named by its
 //! definition instead of by the spelling of its callee, and sets a
 //! finding aside only when a condition at its site then has exactly the
-//! shape of a guard its peers carry. Everything else about the guard
-//! (operators, arguments, field accesses, literals) is compared as the
-//! syntactic analysis compares it, so a negated check, a check combined
-//! with another condition, or a different check is not accepted.
+//! shape of a guard its peers carry, with the site on the branch taken
+//! when the condition holds, as a peer is.
+//!
+//! The comparison is stricter than the syntactic one everywhere except
+//! the callee of a resolved call. Operators, field accesses and
+//! arguments must match; names other than parameters and literals are
+//! compared by their text; a call inside the receiver is part of the
+//! shape. A negated check, a check combined with another condition, a
+//! check of another constant, a site on the `else` branch, and a
+//! different check are therefore not accepted.
 //!
 //! Modelled in `formal/rocq/RustFactsAuthzRefute.v` (Z0 to Z6).
 
@@ -23,7 +29,7 @@ use super::resolution::ResolutionJoin;
 use super::{FactUnit, JoinRefusal, RustUseFacts};
 use crate::analysis::bugs::{normalized_kind, CheckFingerprintNode};
 use crate::analysis::security::{AuthzAnalysis, AuthzFinding};
-use crate::graph::{CpgEdgeKind, CpgNodeKind, NodeId};
+use crate::graph::{CpgEdgeKind, CpgNodeKind, DfgEdgeKind, NodeId};
 use crate::CodePropertyGraph;
 
 /// Largest guard, in graph nodes, that is re-read. A larger one has no
@@ -33,18 +39,29 @@ const MAX_GUARD_NODES: usize = 1024;
 /// One node of a guard, in postorder, as [`guard_shape`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardToken {
-    /// A call the compiler resolved to exactly one definition. Its callee
-    /// expression, receiver included, is not part of the shape;
-    /// `operands` counts its other children, which precede it.
+    /// A call the compiler resolved to exactly one definition.
+    /// `operands` counts the children that are part of the shape, which
+    /// precede it. Its callee expression is one of them only when it is
+    /// more than a path of names (`policy.authorize`,
+    /// `self.policy.authorize`), for example when the receiver is itself
+    /// a call.
     Resolved {
         /// The definition the call reaches.
         definition: [u8; 16],
-        /// Number of non-callee children.
+        /// Number of children kept in the shape.
         operands: u32,
     },
     /// A call with no attached exact resolution: decided at run time or
     /// per instantiation, or written inside a macro call.
     UnresolvedCall,
+    /// A use of a function parameter. Which parameter is not compared:
+    /// peers name theirs differently.
+    Parameter,
+    /// Any other identifier, by its text: a constant, a pattern
+    /// (`Ok`, `Err`), a `let` binding, a method name.
+    Name(String),
+    /// A literal, by its source text, so `7u32` and `0` differ.
+    Literal(String),
     /// Any other node, exactly as the syntactic analysis fingerprints it.
     Syntax(CheckFingerprintNode),
 }
@@ -124,12 +141,52 @@ fn ordered_children(cpg: &CodePropertyGraph, node: NodeId) -> Vec<NodeId> {
     children.into_iter().map(|(_, _, child)| child).collect()
 }
 
+/// Whether the subtree at `node` is only a path of names: identifiers,
+/// field accesses and `self`. Leaving such a callee out of a shape hides
+/// no call.
+fn is_path_of_names(cpg: &CodePropertyGraph, node: NodeId) -> bool {
+    let mut pending = vec![node];
+    let mut visited = 0_usize;
+    while let Some(next) = pending.pop() {
+        visited += 1;
+        if visited > MAX_GUARD_NODES {
+            return false;
+        }
+        let Some(found) = cpg.node(next) else {
+            return false;
+        };
+        match &found.kind {
+            CpgNodeKind::Identifier { .. } | CpgNodeKind::MemberAccess { .. } => {}
+            CpgNodeKind::Unknown { kind } if &**kind == "self" => {}
+            _ => return false,
+        }
+        pending.extend_from_slice(cpg.ast_children(next));
+    }
+    true
+}
+
+/// Whether the graph links the identifier at `node` to a function
+/// parameter by a definition-use edge.
+fn is_parameter_use(cpg: &CodePropertyGraph, node: NodeId) -> bool {
+    cpg.incoming_edges(node).any(|edge| {
+        matches!(edge.kind, CpgEdgeKind::DataFlow(DfgEdgeKind::DefUse))
+            && cpg
+                .node(edge.source)
+                .is_some_and(|source| matches!(source.kind, CpgNodeKind::Parameter { .. }))
+    })
+}
+
 /// The shape of the guard rooted at `root`: its nodes in postorder, with
-/// each exactly resolved call named by its definition and its callee
-/// expression left out.
+/// each exactly resolved call named by its definition.
 ///
-/// `None` when the guard has more than [`MAX_GUARD_NODES`] nodes or
-/// names a node the graph does not hold.
+/// The callee expression of a resolved call is left out when it is only
+/// a path of names. Identifiers and literals are named as
+/// [`GuardToken`] describes; every other node as the syntactic analysis
+/// names it.
+///
+/// `None` when the guard has more than [`MAX_GUARD_NODES`] nodes, names
+/// a node the graph does not hold, or the graph carries no source text
+/// to read a literal from.
 #[must_use]
 pub fn guard_shape(
     cpg: &CodePropertyGraph,
@@ -141,6 +198,7 @@ pub fn guard_shape(
         Enter(NodeId),
         Exit(GuardToken),
     }
+    let source = cpg.source_code()?;
     let mut shape = Vec::new();
     let mut stack = vec![Frame::Enter(root)];
     let mut entered = 0_usize;
@@ -154,13 +212,15 @@ pub fn guard_shape(
                 }
                 let found = cpg.node(node)?;
                 let mut children = ordered_children(cpg, node);
-                let token = match found.kind {
+                let token = match &found.kind {
                     CpgNodeKind::Call { .. } => match exact_definition(resolutions, facts, node) {
                         Some(definition) => {
                             // The first child in source order is the callee
-                            // expression (`policy.authorize`); the rest are
-                            // the operands.
-                            if !children.is_empty() {
+                            // expression (`policy.authorize`).
+                            if children
+                                .first()
+                                .is_some_and(|&callee| is_path_of_names(cpg, callee))
+                            {
                                 children.remove(0);
                             }
                             GuardToken::Resolved {
@@ -173,6 +233,18 @@ pub fn guard_shape(
                             GuardToken::UnresolvedCall
                         }
                     },
+                    CpgNodeKind::Identifier { name, .. } if children.is_empty() => {
+                        if is_parameter_use(cpg, node) {
+                            GuardToken::Parameter
+                        } else {
+                            GuardToken::Name(name.to_string())
+                        }
+                    }
+                    CpgNodeKind::Literal { .. } if children.is_empty() => GuardToken::Literal(
+                        source
+                            .get(found.range.start as usize..found.range.end as usize)?
+                            .to_owned(),
+                    ),
                     _ => GuardToken::Syntax(CheckFingerprintNode {
                         kind: normalized_kind(cpg, node, 0).ok()?,
                         child_count: u32::try_from(children.len()).ok()?,
@@ -186,18 +258,36 @@ pub fn guard_shape(
     Some(shape)
 }
 
-/// Whether `guard` is the condition of an `if` or a `while`: the only
-/// position in which its value decides whether the guarded code runs.
-/// A call statement whose result is discarded is not one.
-fn is_branch_condition(cpg: &CodePropertyGraph, guard: NodeId) -> bool {
-    cpg.ast_parent(guard)
-        .and_then(|parent| cpg.node(parent))
-        .is_some_and(|parent| matches!(parent.kind, CpgNodeKind::If | CpgNodeKind::While))
+/// The block that runs when `condition` holds: the first block of the
+/// `if` or `while` whose condition it is. `None` when `condition` is in
+/// no such position, as a call statement whose answer is discarded is
+/// not.
+fn block_run_when_true(cpg: &CodePropertyGraph, condition: NodeId) -> Option<NodeId> {
+    let parent = cpg.ast_parent(condition)?;
+    let found = cpg.node(parent)?;
+    if !matches!(found.kind, CpgNodeKind::If | CpgNodeKind::While) {
+        return None;
+    }
+    let children = ordered_children(cpg, parent);
+    if children.first() != Some(&condition) {
+        return None;
+    }
+    children.into_iter().skip(1).find(|&child| {
+        cpg.node(child)
+            .is_some_and(|node| matches!(node.kind, CpgNodeKind::Block { .. }))
+    })
 }
 
-/// The branch conditions `site` is control dependent on, directly or
-/// through one of its syntactic ancestors. A node that contains the site
-/// is never one of them: a condition does not contain what it guards.
+/// Whether `site` runs only when `condition` holds: it lies in the block
+/// that the `if` or `while` of `condition` runs on a true answer. A site
+/// in the `else` branch, or after an early return, does not.
+fn runs_when_true(cpg: &CodePropertyGraph, condition: NodeId, site: NodeId) -> bool {
+    block_run_when_true(cpg, condition)
+        .is_some_and(|block| cpg.ast_ancestors(site).contains(&block))
+}
+
+/// The conditions `site` is control dependent on, directly or through
+/// one of its syntactic ancestors, and on whose true branch it lies.
 fn conditions_of(cpg: &CodePropertyGraph, site: NodeId) -> Vec<NodeId> {
     let ancestors = cpg.ast_ancestors(site);
     let mut guards: Vec<NodeId> = ancestors
@@ -209,7 +299,7 @@ fn conditions_of(cpg: &CodePropertyGraph, site: NodeId) -> Vec<NodeId> {
                 .filter(|edge| matches!(edge.kind, CpgEdgeKind::ControlDependence))
                 .map(|edge| edge.source)
         })
-        .filter(|guard| !ancestors.contains(guard) && is_branch_condition(cpg, *guard))
+        .filter(|&guard| runs_when_true(cpg, guard, site))
         .collect();
     guards.sort_unstable();
     guards.dedup();
@@ -220,9 +310,10 @@ fn conditions_of(cpg: &CodePropertyGraph, site: NodeId) -> Vec<NodeId> {
 /// that remain, each in its original order.
 ///
 /// A finding is refuted when [`every_expected_guard_is_covered`] holds
-/// for it. A witness of an expected guard counts only when it is itself
-/// a branch condition, and [`guard_shape_is_covered`] decides it against
-/// the shapes of the branch conditions the finding's site depends on.
+/// for it. A witness of an expected guard counts only when one of the
+/// finding's peer sites lies on its true branch, and
+/// [`guard_shape_is_covered`] decides it against the shapes of the
+/// conditions on whose true branch the finding's site lies.
 #[must_use]
 pub fn split_by_resolved_guards(
     cpg: &CodePropertyGraph,
@@ -246,7 +337,10 @@ pub fn split_by_resolved_guards(
                         witnesses
                             .iter()
                             .map(|&witness| {
-                                is_branch_condition(cpg, witness)
+                                finding
+                                    .peer_sites
+                                    .iter()
+                                    .any(|&peer| runs_when_true(cpg, witness, peer))
                                     && guard_shape(cpg, resolutions, facts, witness).is_some_and(
                                         |shape| guard_shape_is_covered(&shape, &site_guards),
                                     )
@@ -282,10 +376,10 @@ impl RefinedAuthzAnalysis {
         &self.analysis
     }
 
-    /// Findings the syntactic analysis made whose site has a branch
-    /// condition of exactly the shape of each guard it was expected to
-    /// carry, once resolved calls are named by their definitions. They
-    /// are not in [`Self::analysis`].
+    /// Findings the syntactic analysis made whose site lies on the true
+    /// branch of a condition of exactly the shape of each guard it was
+    /// expected to carry, once resolved calls are named by their
+    /// definitions. They are not in [`Self::analysis`].
     #[must_use]
     pub fn refuted_by_resolved_guards(&self) -> &[AuthzFinding] {
         &self.refuted
@@ -295,12 +389,10 @@ impl RefinedAuthzAnalysis {
 /// Sets aside the findings of `analysis` that
 /// [`split_by_resolved_guards`] refutes.
 ///
-/// The comparison is the syntactic analysis's own comparison of guards,
-/// with each exactly resolved call named by the definition it reaches
-/// instead of by the spelling of its callee. Like that analysis, it does
-/// not know on which branch of the condition the site lies, so a finding
-/// set aside is one whose site is governed by the same check as its
-/// peers, not one proved to be authorised.
+/// A finding set aside is one whose site runs only when a condition
+/// holds that has the shape of its peers' guard, see [`guard_shape`]. It
+/// is not proved authorised: which parameter is passed to the check is
+/// not compared, and the check itself is not analysed.
 ///
 /// Refused when the graph does not carry the source text the facts
 /// describe, and with [`JoinRefusal::SourceMismatch`] when `resolutions`

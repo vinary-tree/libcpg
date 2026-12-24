@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 /// A token drawn from a small alphabet: two definitions, an unresolved
-/// call, and two syntactic nodes (a negation and an identifier).
+/// call, a negation, a parameter, two names and two literals.
 fn token() -> impl Strategy<Value = GuardToken> {
     prop_oneof![
         (0_u8..2).prop_map(|index| GuardToken::Resolved {
@@ -22,10 +22,9 @@ fn token() -> impl Strategy<Value = GuardToken> {
             kind: CheckNodeKind::UnaryOperator("!".into()),
             child_count: 1,
         })),
-        Just(GuardToken::Syntax(CheckFingerprintNode {
-            kind: CheckNodeKind::Identifier,
-            child_count: 0,
-        })),
+        Just(GuardToken::Parameter),
+        (0_u8..2).prop_map(|index| GuardToken::Name(format!("NAME{index}"))),
+        (0_u8..2).prop_map(|index| GuardToken::Literal(format!("{index}u32"))),
     ]
 }
 
@@ -212,10 +211,11 @@ mod with_parser {
         cpg
     }
 
-    /// Four of the nine mutations must carry a guard for it to be expected.
+    /// Five of the fifteen mutations must carry a guard for it to be
+    /// expected.
     fn analysis(cpg: &CodePropertyGraph) -> AuthzAnalysis {
         let config = AuthzAnalysisConfig {
-            minimum_support: PopulationThreshold::new(4, 9),
+            minimum_support: PopulationThreshold::new(5, 15),
             minimum_population: 5,
             peer_scope: PeerScope::WholeProgram,
             ..AuthzAnalysisConfig::default()
@@ -235,18 +235,36 @@ mod with_parser {
     fn a_site_guarded_by_the_same_check_through_another_receiver_is_set_aside() {
         let facts = facts();
         let cpg = analysed_graph();
-        // Four functions guard `db.delete(id)` with `policy.authorize(user)`.
+        // Five functions guard `db.delete(id)` with `policy.authorize(user)`.
         // `fifth` guards it with `self.policy.authorize(user)`, the same
         // method written through a field. `sixth` does not guard it.
         // `seventh` runs it when the check fails, `eighth` calls the check
         // and discards the answer, and `ninth` also lets user 7 through.
+        // `tenth` deletes on the `else` branch, `eleventh` and `twelfth`
+        // check a constant and a literal instead of the user, `thirteenth`
+        // checks through a receiver that is itself a call, and
+        // `fourteenth` returns early when the check fails.
         let before = analysis(&cpg);
         let reported: Vec<&str> = before
             .findings
             .iter()
             .map(|found| function_of(&cpg, found))
             .collect();
-        assert_eq!(reported, ["fifth", "sixth", "seventh", "eighth", "ninth"]);
+        assert_eq!(
+            reported,
+            [
+                "fifth",
+                "sixth",
+                "seventh",
+                "eighth",
+                "ninth",
+                "tenth",
+                "eleventh",
+                "twelfth",
+                "thirteenth",
+                "fourteenth"
+            ]
+        );
 
         let resolutions =
             join_call_resolutions(&cpg, &facts).expect("the facts describe this source");
@@ -264,10 +282,24 @@ mod with_parser {
             .iter()
             .map(|found| function_of(&cpg, found))
             .collect();
-        // Only the site with the peers' check as its condition is set
-        // aside. No guard, a negated check, a discarded check and a
-        // weakened check are all still reported.
-        assert_eq!(kept, ["sixth", "seventh", "eighth", "ninth"]);
+        // Only the site that runs when the peers' check holds is set
+        // aside. Every other site is still reported, the correctly
+        // guarded `thirteenth` and `fourteenth` included: the rule does
+        // not accept what it cannot compare.
+        assert_eq!(
+            kept,
+            [
+                "sixth",
+                "seventh",
+                "eighth",
+                "ninth",
+                "tenth",
+                "eleventh",
+                "twelfth",
+                "thirteenth",
+                "fourteenth"
+            ]
+        );
         assert_eq!(set_aside, ["fifth"]);
         // Nothing but the findings changes.
         assert_eq!(refined.analysis().analyzed_sites, before.analyzed_sites);

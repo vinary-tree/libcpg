@@ -202,9 +202,10 @@ when its suspension and binding are user text and it is new (N5). Every
 emitted loan row obeys the wire rules (N6).
 
 [`RustFactsAuthzRefute.v`](rocq/RustFactsAuthzRefute.v) models the rule
-that sets aside a missing-authorization finding whose site has a branch
-condition of the same shape as an expected guard, where a shape names
-each resolved call by its definition. The findings set aside and those
+that sets aside a missing-authorization finding whose site lies on the
+true branch of a condition of the same shape as an expected guard, where
+a shape names each resolved call by its definition and every other node
+so that differing nodes differ. The findings set aside and those
 that remain hold exactly the input findings (Z0). A finding is set aside
 only when it expects a guard and every expected guard has a witness
 covered at its site (Z1). A guard with a call the compiler did not

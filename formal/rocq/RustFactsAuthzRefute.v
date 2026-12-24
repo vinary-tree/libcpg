@@ -5,14 +5,20 @@ Import ListNotations.
     a site guarded by the same check written through another receiver is
     reported as lacking it. The compiler says which definition each call
     reaches. A guard is re-read as a shape: its nodes in order, with each
-    exactly resolved call named by its definition and every other node
-    named as the syntactic analysis names it. A finding is set aside when
-    every guard it expects has a witness whose shape is exactly the shape
-    of a branch condition at the finding's site.
+    exactly resolved call named by its definition, every other call
+    marked unresolved, and every other node (an operator, a parameter, a
+    name or a literal by its text) named so that nodes that differ get
+    different names. A finding is set aside when every guard it expects
+    has a witness whose shape is exactly the shape of a condition at the
+    finding's site.
 
-    A definition is a number, and so is the name of a syntactic node. A
-    finding is modelled by the witness shapes of each guard it expects
-    and the shapes of the branch conditions at its site.
+    A definition is a number, and so is the name of any node that is not
+    a call ([Syntax]). A finding is modelled by the witness shapes of
+    each guard it expects and the shapes of the conditions at its site.
+    Which conditions those are (the site must lie on the branch taken
+    when the condition holds, and a peer site on that of the witness) is
+    decided before the model applies: a condition or witness that fails
+    it is not in the lists.
 
     PROPERTY Z0 prop_z0_nothing_is_added_and_order_is_kept ANCHOR split_authz_findings
     PROPERTY Z1 prop_z1_a_finding_is_set_aside_only_when_every_expected_guard_has_a_covered_witness ANCHOR every_expected_guard_is_covered

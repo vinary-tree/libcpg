@@ -1,5 +1,7 @@
 pub struct Admin;
 
+pub const GUEST: u32 = 9;
+
 pub struct Store {
     rows: Vec<u32>,
 }
@@ -21,6 +23,12 @@ impl Policy for Admin {
 impl Store {
     pub fn delete(&mut self, id: u32) {
         self.rows.push(id);
+    }
+}
+
+pub fn baseline(policy: &Admin, db: &mut Store, user: u32, id: u32) {
+    if policy.authorize(user) {
+        db.delete(id);
     }
 }
 
@@ -74,5 +82,42 @@ impl Service {
         if self.policy.authorize(user) || user == 7 {
             db.delete(id);
         }
+    }
+
+    pub fn tenth(&self, db: &mut Store, user: u32, id: u32) {
+        if self.policy.authorize(user) {
+            db.rows.clear();
+        } else {
+            db.delete(id);
+        }
+    }
+
+    pub fn eleventh(&self, db: &mut Store, id: u32) {
+        if self.policy.authorize(GUEST) {
+            db.delete(id);
+        }
+    }
+
+    pub fn twelfth(&self, db: &mut Store, id: u32) {
+        if self.policy.authorize(7u32) {
+            db.delete(id);
+        }
+    }
+
+    pub fn thirteenth(&self, db: &mut Store, user: u32, id: u32) {
+        if self.other().authorize(user) {
+            db.delete(id);
+        }
+    }
+
+    pub fn fourteenth(&self, db: &mut Store, user: u32, id: u32) {
+        if !self.policy.authorize(user) {
+            return;
+        }
+        db.delete(id);
+    }
+
+    fn other(&self) -> Admin {
+        Admin
     }
 }
