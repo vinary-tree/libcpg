@@ -39,6 +39,8 @@ pub enum Profile {
     FirstSite,
     /// LCPGRF1 v2 control-flow facts.
     Control,
+    /// LCPGRF1 minor-1 place-use facts (field paths and borrows).
+    Use,
 }
 
 impl Profile {
@@ -48,6 +50,7 @@ impl Profile {
         match self {
             Self::FirstSite => ".complete",
             Self::Control => ".control.complete",
+            Self::Use => ".use.complete",
         }
     }
 }

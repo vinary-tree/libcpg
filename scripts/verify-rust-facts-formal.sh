@@ -21,6 +21,7 @@ models=(
     "RustFactsPcgRefinement|P|6|9|src/rustfacts/refine_tests.rs|src/rustfacts/refine.rs"
     "RustFactsControlSummary|K|6|9|src/rustfacts/control_tests.rs|src/rustfacts/control.rs"
     "RustFactsStore|S|6|11|src/rustfacts/store_tests.rs|src/rustfacts/store.rs"
+    "RustFactsUseWire|W|6|11|rust-facts/wire/tests/uses.rs|rust-facts/wire/src/uses.rs"
 )
 
 mkdir -p target/verification

@@ -88,3 +88,9 @@ A published file is a fixed 144-byte producer receipt followed by the wire bytes
 ## Relationship to the compiler
 
 The first producer uses the exact pinned nightly documented in the libcpg feasibility report and pgmcp T1a, not arbitrary current rustc internals. The [Rust Compiler Guide on MIR passes](https://rustc-dev-guide.rust-lang.org/mir/passes.html) explains why MIR phase matters; this codec encodes Built phase only. A later source-compatible change must carry new capability and regression evidence. Incompatible required additions or a changed meaning of an existing field require a new major version, not an optimistic minor-version parse.
+
+## Place-use rows
+
+[`docs/use-v1.md`](docs/use-v1.md) defines the minor-1 extension that carries
+uses through a field path and borrows (`uses::{encode, decode}`), with its
+byte layout, acceptance rule and invariants W0 to W5.

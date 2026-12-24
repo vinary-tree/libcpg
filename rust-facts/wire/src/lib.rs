@@ -4,10 +4,13 @@
 //! It does **not** authenticate the producer, compilation, host, or publication receipt.
 //! No rustc-private type crosses this boundary. The [`control`] module adds a
 //! required v2 Built-MIR control-fact capability without changing v1 bytes.
+//! The [`uses`] module adds place-use rows (field paths and borrows) as
+//! minor-1 extension frames, again without changing minor-0 bytes.
 
 pub mod control;
 mod model;
 pub mod receipt;
+pub mod uses;
 pub use model::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource,
 };

@@ -88,6 +88,13 @@ every inserted one (S1); inserting a present entry changes nothing (S2);
 lookup results do not depend on insertion order (S3); a text with no entry
 finds nothing (S4); and the store never holds an entry twice (S5).
 
+[`RustFactsUseWire.v`](rocq/RustFactsUseWire.v) models place-use rows (uses
+through a field path, and borrows). Reading back a written path returns it
+(W0); the row check equals the stated rule (W1); an accepted file has
+distinct keys and a repeated key is refused (W2); every ledger of an accepted
+file closes and every body has one (W3); acceptance ignores row order (W4);
+and a minor-0 file or a file with no ledgers is not a use file (W5).
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

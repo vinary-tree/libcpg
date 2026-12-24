@@ -1,0 +1,126 @@
+# Place-use rows (LCPGRF1 minor 1)
+
+The site profile records a use of a whole local variable (`x`). Two things a
+consumer also needs are not in it:
+
+- a use **through a path**, such as `pair.left`, where only one field of a
+  value is copied or moved;
+- a **borrow**, such as `&x`, `&mut x`, or the implicit borrow of the
+  receiver in `text.len()`.
+
+This page defines how those facts are carried. The code is
+[`src/uses.rs`](../src/uses.rs); the rules are modelled in
+[`formal/rocq/RustFactsUseWire.v`](../../../formal/rocq/RustFactsUseWire.v).
+
+## Terms
+
+- **Place**: a storage location the compiler names, made of a local variable
+  and a path. `pair.left` is the local `pair` followed by the path "field 0".
+- **Path step**: one element of a path: a field (by index) or a dereference.
+- **Access**: what the statement does with the place: copy it, move out of
+  it, or borrow it (shared, mutable, or two-phase mutable).
+- **Two-phase mutable borrow**: the borrow the compiler creates for a
+  `&mut self` receiver, as in `items.push(1)`. It is reserved first and
+  activated at the call.
+- **Ledger**: a per-body count of what the producer scanned, so a reader can
+  tell a complete scan from a partial one.
+
+## Where the rows live
+
+A place-use file is an ordinary LCPGRF1 file with minor version 1. The base
+format already allows a minor-1 file to carry extra frames with tags
+`0x8000` and above, sorted and covered by the payload digest. This profile
+defines two such tags. A minor-0 file cannot carry them, so site files and
+control files are byte-for-byte unchanged.
+
+```
+┌──────────────────────── LCPGRF1 file, minor = 1 ────────────────────────┐
+│ header │ INPUT… │ SOURCE │ BODY… │ SITE… │ LEDGER… │ 0x8001… │ 0x8002… │ COMMIT │
+└─────────────────────────────────────────────────┬─────────┬────────────┘
+                                                   │         └ one use ledger per body
+                                                   └ one place-use row each
+```
+
+A published file of this profile is named `<unit identity>.use.complete`.
+
+## Row layout
+
+All integers are little-endian.
+
+### Tag `0x8001`: place use, 76 bytes
+
+| Offset | Width | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | canonical body ID, below the number of bodies |
+| 4 | 4 | basic block | |
+| 8 | 4 | statement index | |
+| 12 | 4 | operand index | 0 in this version |
+| 16 | 4 | base local | not `0xFFFFFFFF` |
+| 20 | 4 | source ID | 0 |
+| 24 | 8 | start byte | `start < end <= source length` |
+| 32 | 8 | end byte | |
+| 40 | 1 | access | 1 Copy, 2 Move, 3 shared borrow, 4 mutable borrow, 5 two-phase mutable borrow |
+| 41 | 1 | path length | 0 to 8; at least 1 for Copy and Move |
+| 42 | 2 | reserved | 0 |
+| 44 | 8 × 4 | path | see below |
+
+A path slot before the path length holds a **field index** below
+`0x80000000` or the code `0xFFFFFFFE` for a **dereference**. Every slot at or
+after the path length holds `0xFFFFFFFF`.
+
+Copy and Move rows always have a path: a transfer of a whole local belongs
+to the site profile. A borrow row may have an empty path (`&x`).
+
+No two rows of a file share the key (body, basic block, statement index,
+operand index).
+
+### Tag `0x8002`: use ledger, 32 bytes
+
+| Offset | Width | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | exactly one ledger per body |
+| 4 | 2 | version | 1 |
+| 6 | 2 | reserved | 0 |
+| 8 | 8 | visited | `visited = emitted + excluded` |
+| 16 | 8 | emitted | number of place-use rows of this body |
+| 24 | 8 | excluded | candidates counted but not emitted |
+
+## Acceptance
+
+With `$`B`$` the number of bodies and `$`n`$` the source length, `decode`
+returns rows only when the underlying file is canonical for the caller's
+source, has minor version 1, carries no other extension tag, and:
+
+```math
+\begin{aligned}
+& \forall r:\ \mathrm{valid}(r, B, n), \\
+& \forall r \ne r':\ \mathrm{key}(r) \ne \mathrm{key}(r'), \\
+& \forall b < B:\ \text{exactly one ledger } l_b, \quad
+  \mathrm{visited}(l_b) = \mathrm{emitted}(l_b) + \mathrm{excluded}(l_b), \quad
+  \mathrm{emitted}(l_b) = |\{r : \mathrm{body}(r) = b\}| .
+\end{aligned}
+```
+
+A row that fails a rule is `Malformed`; a missing or non-closing ledger is
+`Incomplete`; a minor-0 file or an unknown tag is `UnsupportedSchema`.
+
+## What is not carried
+
+Index, slice and enum-variant path steps, paths longer than eight steps, raw
+pointer creation, and compiler-internal borrow kinds are not emitted. The
+producer counts each as `excluded`, so the ledger still closes and a reader
+can see that something was left out.
+
+## Checks
+
+| Invariant | Meaning | Property test (`tests/uses.rs`) |
+|---|---|---|
+| W0 | decoding returns exactly the encoded rows | `prop_w0_decoding_returns_exactly_the_encoded_rows` |
+| W1 | a row is accepted exactly when it satisfies the row rule | `prop_w1_a_row_is_accepted_exactly_when_it_is_valid` |
+| W2 | two rows with one key are refused | `prop_w2_two_rows_with_one_key_are_refused` |
+| W3 | a ledger that does not close is refused | `prop_w3_a_ledger_that_does_not_close_is_refused` |
+| W4 | row order does not change the bytes | `prop_w4_row_order_does_not_change_the_bytes` |
+| W5 | a file without use frames is not a use file | `prop_w5_a_file_without_use_frames_is_not_a_use_file` |
+
+A further test assembles a 76-byte row by hand and requires it to appear
+once in the encoded file.
