@@ -44,6 +44,11 @@ proptest! {
             family.0.len()
         );
         prop_assert_eq!(found.no_node.len() + found.not_joinable.len(), family.1.len());
+        // Stating the reason per fact gives the same report.
+        let by_reason = reconcile_family_by(FactFamily::PlaceUses, family.0.len(), &family.1, |fact| {
+            classify_unattached(&family.2, family.0[fact])
+        });
+        prop_assert_eq!(&by_reason, &found);
         // An index that names no fact is ignored.
         let mut stray = family.1.clone();
         stray.push(family.0.len() + 3);
@@ -105,6 +110,24 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn prop_m5_a_fact_joined_by_two_ranges_has_a_node_exactly_when_both_do(
+        nodes in prop::collection::btree_set((0_usize..6, 6_usize..12), 0..8),
+        first in (0_usize..6, 6_usize..12),
+        second in (0_usize..6, 6_usize..12),
+    ) {
+        let nodes: Vec<(usize, usize)> = nodes.into_iter().collect();
+        let both = nodes.contains(&first) && nodes.contains(&second);
+        let expected = if both { Unattached::NotJoinable } else { Unattached::NoNode };
+        prop_assert_eq!(classify_unattached_pair(&nodes, first, second), expected);
+        prop_assert_eq!(
+            classify_unattached_pair(&nodes, second, first),
+            classify_unattached_pair(&nodes, first, second)
+        );
+    }
+}
+
 pub(crate) mod with_parser {
     use super::super::join_tests::with_parser::graph;
     use super::super::tests::fixture_policy;
@@ -153,14 +176,14 @@ pub(crate) mod with_parser {
             uses.attached(),
             facts.uses().len() - join.compiler_only().len()
         );
-        assert_eq!((uses.facts, uses.attached()), (19, 5));
+        assert_eq!((uses.facts, uses.attached()), (26, 6));
         let use_range = |fact: usize| (facts.uses()[fact].start_byte, facts.uses()[fact].end_byte);
-        // The arguments of `vec![...]` are not parsed into graph nodes.
+        // The arguments of `vec![...]` are kept as tokens, not expressions.
         assert_eq!(texts(&uses.no_node, use_range), ["pair.right"]);
         // These have a node, but no ownership relation of the graph to
         // pair with: uses of whole variables, operands of arithmetic, the
         // closure expression and code inside it.
-        assert_eq!(uses.not_joinable.len(), 13);
+        assert_eq!(uses.not_joinable.len(), 19);
         let unpaired = texts(&uses.not_joinable, use_range);
         assert!(unpaired.contains(&"*value"));
         assert!(unpaired.contains(&"|| count += 1"));
@@ -173,7 +196,7 @@ pub(crate) mod with_parser {
             events.attached(),
             facts.events().len() - lifetimes.compiler_only().len()
         );
-        assert_eq!((events.facts, events.attached()), (39, 38));
+        assert_eq!((events.facts, events.attached()), (76, 75));
         assert!(events.no_node.is_empty());
         let binding = |fact: usize| {
             (
@@ -206,12 +229,18 @@ pub(crate) mod with_parser {
             .expect("the family is reported");
         let join = join_call_resolutions(&cpg, &facts).expect("joins");
         assert_eq!(calls.attached(), join.matched().len());
-        assert_eq!((calls.facts, calls.attached()), (9, 7));
+        assert_eq!((calls.facts, calls.attached()), (14, 9));
         let call = |fact: usize| (facts.calls()[fact].call_start, facts.calls()[fact].call_end);
-        // Both are written inside a macro call: `vec![..]` and `assert!(..)`.
+        // All are written inside a macro call: `vec![..]` or `assert!(..)`.
         assert_eq!(
             texts(&calls.no_node, call),
-            ["pair.right.len()", "items.len()"]
+            [
+                "leaf()",
+                "(|| text.len())()",
+                "text.len()",
+                "pair.right.len()",
+                "items.len()"
+            ]
         );
         assert!(calls.not_joinable.is_empty());
 
@@ -220,7 +249,7 @@ pub(crate) mod with_parser {
             .expect("the family is reported");
         let join = join_local_types(&cpg, &facts).expect("joins");
         assert_eq!(types.attached(), join.matched().len());
-        assert_eq!((types.facts, types.attached()), (12, 11));
+        assert_eq!((types.facts, types.attached()), (17, 16));
         assert!(types.no_node.is_empty());
         let binding = |fact: usize| {
             (
@@ -229,6 +258,53 @@ pub(crate) mod with_parser {
             )
         };
         assert_eq!(texts(&types.not_joinable, binding), ["value"]);
+    }
+
+    #[test]
+    fn captures_suspensions_and_stored_variables_are_counted_with_the_reason() {
+        let facts = facts();
+        let cpg = graph(SOURCE);
+        let report = reconcile(&cpg, &facts).expect("the facts describe this source");
+
+        let captures = report
+            .family(FactFamily::Captures)
+            .expect("the family is reported");
+        let join = join_captures(&cpg, &facts).expect("joins");
+        assert_eq!(captures.attached(), join.matched().len());
+        assert_eq!((captures.facts, captures.attached()), (2, 1));
+        let closure = |fact: usize| {
+            (
+                facts.captures()[fact].closure_start,
+                facts.captures()[fact].closure_end,
+            )
+        };
+        // The closure is written inside `vec![..]`, so the graph has no
+        // closure node for it.
+        assert_eq!(texts(&captures.no_node, closure), ["|| text.len()"]);
+        assert!(captures.not_joinable.is_empty());
+
+        let points = report
+            .family(FactFamily::Suspensions)
+            .expect("the family is reported");
+        let join = join_suspensions(&cpg, &facts).expect("joins");
+        assert_eq!(points.attached(), join.matched().len());
+        assert_eq!((points.facts, points.attached()), (4, 3));
+        // The await inside `assert!(..)` is no await expression of the graph.
+        let line = |fact: usize| {
+            let end = facts.suspensions()[fact].end_byte;
+            (end - "leaf().await".len(), end)
+        };
+        assert_eq!(texts(&points.no_node, line), ["leaf().await"]);
+        assert!(SOURCE.contains("assert!(leaf().await == 1"));
+        assert!(points.not_joinable.is_empty());
+
+        let stored = report
+            .family(FactFamily::StoredVariables)
+            .expect("the family is reported");
+        let join = join_stored_variables(&cpg, &facts).expect("joins");
+        assert_eq!(stored.attached(), join.matched().len());
+        assert_eq!((stored.facts, stored.attached()), (6, 6));
+        assert!(stored.is_complete());
     }
 
     #[test]

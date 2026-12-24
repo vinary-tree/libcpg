@@ -43,8 +43,9 @@ values kept across an `.await`. Its recorded label is
 
 `reconcile.use.complete` is the place-use fact file for `reconcile.rs`,
 also published with `--publish-use`. Its source mixes code the graph
-represents with code it does not: arguments of `vec!` and `assert!`, a
-`for` loop, the `?` operator, a closure and an `.await`. Its recorded label
+represents with code it does not: arguments of `vec!` and `assert!`
+(including a closure and an `.await` written inside them), a `for` loop,
+the `?` operator, closures, an `async` block and awaits. Its recorded label
 is `/var/tmp/libcpg-rf-receipt/fixture/reconcile.rs`.
 
 All six fact files were published by one driver executable, whose SHA-256

@@ -219,7 +219,8 @@ fact is listed as having no node exactly when no graph node has its byte
 range, and as not joinable exactly when one does, never both (M1). The two
 lists hold exactly the facts the join left compiler-only (M2). A family is
 complete exactly when that set is empty (M3). The totals of a report are
-the sums over its families (M4).
+the sums over its families (M4). A fact joined by two ranges, such as a
+capture, has a node exactly when both ranges have one (M5).
 
 [`RustFactsChildScan.v`](rocq/RustFactsChildScan.v) models how the driver's
 supervisor lists the child processes of its own process. One pass over the

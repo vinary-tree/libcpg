@@ -17,10 +17,12 @@
 //! `formal/rocq/RustFactsReconcile.v` (M0 to M4).
 
 use super::closures::{checked_source, nodes_with_ranges};
+use super::loans::join_stored_variables;
 use super::{
-    join_call_resolutions, join_local_types, join_place_uses, join_variable_lifetimes, FactUnit,
-    JoinRefusal, RustUseFacts,
+    join_call_resolutions, join_captures, join_local_types, join_place_uses, join_suspensions,
+    join_variable_lifetimes, FactUnit, JoinRefusal, RustUseFacts,
 };
+use crate::graph::CpgNodeKind;
 use crate::CodePropertyGraph;
 
 /// A kind of compiler fact that is joined to graph nodes.
@@ -38,6 +40,17 @@ pub enum FactFamily {
     Calls,
     /// Marker traits of each variable's type ([`join_local_types`]).
     VariableTypes,
+    /// What each closure or async block captures ([`join_captures`]).
+    /// A capture is joined by two ranges, the closure and the captured
+    /// variable's binding; it has no node when either has none.
+    Captures,
+    /// Where a coroutine body suspends ([`join_suspensions`]). A
+    /// suspension is joined to the await expression that ends where it
+    /// ends; it has no node when no await expression ends there.
+    Suspensions,
+    /// Which variables a suspension keeps ([`join_stored_variables`]).
+    /// Joined by the range of the variable's binding.
+    StoredVariables,
 }
 
 /// Why a fact is attached to no graph node.
@@ -102,24 +115,54 @@ pub fn reconcile_family(
     compiler_only: &[usize],
     node_ranges: &[(usize, usize)],
 ) -> FamilyReconciliation {
+    reconcile_family_by(family, fact_ranges.len(), compiler_only, |fact| {
+        classify_unattached(node_ranges, fact_ranges[fact])
+    })
+}
+
+/// [`reconcile_family`] for a family whose facts are joined by more than
+/// one range: `reason(fact)` says why fact `fact`, below `facts`, is
+/// unattached. An index of `compiler_only` that names no fact is ignored.
+#[must_use]
+pub fn reconcile_family_by(
+    family: FactFamily,
+    facts: usize,
+    compiler_only: &[usize],
+    reason: impl Fn(usize) -> Unattached,
+) -> FamilyReconciliation {
     let mut no_node = Vec::with_capacity(compiler_only.len());
     let mut not_joinable = Vec::with_capacity(compiler_only.len());
     for &fact in compiler_only {
-        let Some(&range) = fact_ranges.get(fact) else {
-            continue;
-        };
-        match classify_unattached(node_ranges, range) {
-            Unattached::NoNode => no_node.push(fact),
-            Unattached::NotJoinable => not_joinable.push(fact),
+        match (fact < facts).then(|| reason(fact)) {
+            Some(Unattached::NoNode) => no_node.push(fact),
+            Some(Unattached::NotJoinable) => not_joinable.push(fact),
+            None => {}
         }
     }
     no_node.sort_unstable();
     not_joinable.sort_unstable();
     FamilyReconciliation {
         family,
-        facts: fact_ranges.len(),
+        facts,
         no_node,
         not_joinable,
+    }
+}
+
+/// Why a fact joined by both `first` and `second` is unattached: it has
+/// no node when either range has none.
+#[must_use]
+pub fn classify_unattached_pair(
+    node_ranges: &[(usize, usize)],
+    first: (usize, usize),
+    second: (usize, usize),
+) -> Unattached {
+    match (
+        classify_unattached(node_ranges, first),
+        classify_unattached(node_ranges, second),
+    ) {
+        (Unattached::NotJoinable, Unattached::NotJoinable) => Unattached::NotJoinable,
+        _ => Unattached::NoNode,
     }
 }
 
@@ -197,7 +240,7 @@ pub fn reconcile(
         .collect();
     node_ranges.sort_unstable();
     node_ranges.dedup();
-    let mut families = Vec::with_capacity(4);
+    let mut families = Vec::with_capacity(7);
 
     let uses = join_place_uses(cpg, facts)?;
     let ranges: Vec<(usize, usize)> = facts
@@ -248,6 +291,53 @@ pub fn reconcile(
         FactFamily::VariableTypes,
         &ranges,
         types.compiler_only(),
+        &node_ranges,
+    ));
+
+    let captures = join_captures(cpg, facts)?;
+    let rows = facts.captures();
+    families.push(reconcile_family_by(
+        FactFamily::Captures,
+        rows.len(),
+        captures.compiler_only(),
+        |fact| {
+            let capture = &rows[fact];
+            classify_unattached_pair(
+                &node_ranges,
+                (capture.closure_start, capture.closure_end),
+                (capture.declaration_start, capture.declaration_end),
+            )
+        },
+    ));
+
+    let suspensions = join_suspensions(cpg, facts)?;
+    let mut await_ends: Vec<usize> = cpg
+        .nodes()
+        .filter(|node| matches!(node.kind, CpgNodeKind::Await))
+        .map(|node| node.range.end as usize)
+        .collect();
+    await_ends.sort_unstable();
+    let points = facts.suspensions();
+    families.push(reconcile_family_by(
+        FactFamily::Suspensions,
+        points.len(),
+        suspensions.compiler_only(),
+        |fact| match await_ends.binary_search(&points[fact].end_byte) {
+            Ok(_) => Unattached::NotJoinable,
+            Err(_) => Unattached::NoNode,
+        },
+    ));
+
+    let stored = join_stored_variables(cpg, facts)?;
+    let ranges: Vec<(usize, usize)> = facts
+        .stored_variables()
+        .iter()
+        .map(|kept| (kept.declaration_start, kept.declaration_end))
+        .collect();
+    families.push(reconcile_family(
+        FactFamily::StoredVariables,
+        &ranges,
+        stored.compiler_only(),
         &node_ranges,
     ));
 

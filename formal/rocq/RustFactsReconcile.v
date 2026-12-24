@@ -15,7 +15,8 @@ Import ListNotations.
     PROPERTY M1 prop_m1_a_fact_has_no_node_exactly_when_no_node_has_its_range ANCHOR classify_unattached
     PROPERTY M2 prop_m2_the_two_lists_split_the_compiler_only_facts_in_order ANCHOR reconcile_family
     PROPERTY M3 prop_m3_a_family_is_complete_exactly_when_nothing_is_compiler_only ANCHOR is_complete
-    PROPERTY M4 prop_m4_the_totals_are_the_sums_over_the_families ANCHOR attached *)
+    PROPERTY M4 prop_m4_the_totals_are_the_sums_over_the_families ANCHOR attached
+    PROPERTY M5 prop_m5_a_fact_joined_by_two_ranges_has_a_node_exactly_when_both_do ANCHOR classify_unattached_pair *)
 
 Section Family.
 
@@ -123,8 +124,24 @@ Proof.
     lia.
 Qed.
 
+(** M5: a fact joined by two ranges (a capture: its closure and the
+    binding of the captured variable) has a node exactly when both ranges
+    have one, whichever is asked first. *)
+Definition pair_has_node (first second : bool) : bool := first && second.
+
+Theorem a_fact_joined_by_two_ranges_has_a_node_exactly_when_both_do :
+  forall first second,
+  (pair_has_node first second = true <-> first = true /\ second = true) /\
+  pair_has_node first second = pair_has_node second first.
+Proof.
+  intros first second. unfold pair_has_node. split.
+  - apply andb_true_iff.
+  - apply andb_comm.
+Qed.
+
 Print Assumptions every_fact_is_counted_exactly_once.
 Print Assumptions a_fact_has_no_node_exactly_when_no_node_has_its_range.
 Print Assumptions the_two_lists_split_the_compiler_only_facts_in_order.
 Print Assumptions a_family_is_complete_exactly_when_nothing_is_compiler_only.
 Print Assumptions the_totals_are_the_sums_over_the_families.
+Print Assumptions a_fact_joined_by_two_ranges_has_a_node_exactly_when_both_do.

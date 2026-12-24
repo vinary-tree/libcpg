@@ -34,3 +34,12 @@ pub async fn waits(text: String) -> usize {
     let extra = leaf().await;
     view.len() + extra as usize
 }
+
+pub async fn waits_in_macro(text: String) -> usize {
+    assert!(leaf().await == 1, "one");
+    let inside = vec![(|| text.len())()];
+    let nested = async { leaf().await + 1 };
+    let shared = &inside;
+    let extra = nested.await;
+    shared.len() + extra as usize
+}

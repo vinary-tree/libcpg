@@ -69,8 +69,9 @@ pub use loans::{
     StoredJoin, StoredVariableFact,
 };
 pub use reconcile::{
-    classify_unattached, reconcile, reconcile_family, total_attached, total_facts, FactFamily,
-    FamilyReconciliation, Reconciliation, Unattached,
+    classify_unattached, classify_unattached_pair, reconcile, reconcile_family,
+    reconcile_family_by, total_attached, total_facts, FactFamily, FamilyReconciliation,
+    Reconciliation, Unattached,
 };
 pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
