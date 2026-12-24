@@ -201,6 +201,17 @@ of its bounds is one of theirs (N4). A stored variable is emitted exactly
 when its suspension and binding are user text and it is new (N5). Every
 emitted loan row obeys the wire rules (N6).
 
+[`RustFactsReceiverRefute.v`](rocq/RustFactsReceiverRefute.v) models the
+rule that sets aside a use-after-move finding whose move was a method
+call that only borrowed its receiver. The findings set aside and those
+that remain hold exactly the input findings, each once and in input order
+(X0). A finding is set aside only when it is a use-after-move finding,
+the compiler recorded a borrow of the receiver, and the receiver is the
+finding's place (X1). A missing fact, or a receiver taken by value or
+copied, never refutes (X2). A finding of another kind always remains (X3).
+Splitting the remaining findings again sets nothing more aside, and
+without recorded receivers every finding remains (X4).
+
 [`RustFactsLoanJoin.v`](rocq/RustFactsLoanJoin.v) models the libcpg side.
 A loan is admitted exactly when the wire accepts it, unchanged (H0). A
 conflicting-borrow finding is refuted exactly when the earlier borrow has

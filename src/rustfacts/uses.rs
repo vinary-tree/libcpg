@@ -491,6 +491,9 @@ pub struct UseJoin {
     copied_operands: Vec<NodeId>,
     implicit_borrows: Vec<ImplicitBorrow>,
     receivers: Vec<(NodeId, PlaceAccess)>,
+    /// Byte range of the receiver expression of each call in `receivers`,
+    /// in the same order.
+    receiver_ranges: Vec<(usize, usize)>,
     compiler_only: Vec<usize>,
     facts: Arc<[PlaceUseFact]>,
 }
@@ -544,6 +547,16 @@ impl UseJoin {
             .binary_search_by_key(&call, |&(node, _)| node)
             .ok()
             .map(|index| self.receivers[index].1)
+    }
+
+    /// The byte range of the receiver expression the compiler borrowed for
+    /// the method call at `call`, with how it borrowed it.
+    #[must_use]
+    pub fn borrowed_receiver_at(&self, call: NodeId) -> Option<((usize, usize), PlaceAccess)> {
+        self.receivers
+            .binary_search_by_key(&call, |&(node, _)| node)
+            .ok()
+            .map(|index| (self.receiver_ranges[index], self.receivers[index].1))
     }
 
     /// Method calls whose receiver borrow the compiler recorded, by node.
@@ -765,7 +778,7 @@ pub fn join_place_uses(
             })
             .min_by_key(|node| (node.range.end, node.id));
         if let Some(call) = innermost {
-            receivers.push((call.id, borrow.access));
+            receivers.push((call.id, borrow.access, (borrow.start_byte, borrow.end_byte)));
         }
     }
     receivers.sort_unstable();
@@ -776,7 +789,13 @@ pub fn join_place_uses(
         .filter(|pair| pair[0].0 == pair[1].0)
         .map(|pair| pair[0].0)
         .collect();
-    receivers.retain(|(call, _)| !ambiguous.contains(call));
+    receivers.retain(|(call, _, _)| !ambiguous.contains(call));
+    let receiver_ranges: Vec<(usize, usize)> =
+        receivers.iter().map(|&(_, _, range)| range).collect();
+    let receivers: Vec<(NodeId, PlaceAccess)> = receivers
+        .into_iter()
+        .map(|(call, access, _)| (call, access))
+        .collect();
     let mut copied_operands: Vec<NodeId> = matched
         .iter()
         .filter(|pair| pair.access == PlaceAccess::Copy)
@@ -790,6 +809,7 @@ pub fn join_place_uses(
         copied_operands,
         implicit_borrows,
         receivers,
+        receiver_ranges,
         compiler_only,
         facts: Arc::from(uses),
     })
@@ -850,7 +870,9 @@ pub fn borrow_check_with_all_facts(
                         _ => false,
                     }
             });
-    Ok(RefinedBorrowReport::from_parts(
-        refined, violations, refuted,
-    ))
+    Ok(
+        RefinedBorrowReport::from_parts(refined, violations, refuted).set_aside_borrowed_receivers(
+            |findings| super::receivers::split_by_borrowed_receivers(cpg, uses, findings),
+        ),
+    )
 }

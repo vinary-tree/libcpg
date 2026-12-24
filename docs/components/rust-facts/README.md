@@ -308,10 +308,52 @@ by `.name(` and a call node starts at the receiver; of several such calls
 (`a.b().c()`), the innermost is used. This is the input a mutation or
 effect analysis needs to tell a reading call from a mutating one.
 
+### A use after a call that only borrowed its receiver
+
+The syntactic ownership check has no types, so it cannot tell a method
+that borrows its receiver from one that consumes it. It records every
+method call as a move of the receiver and reports each later use of the
+receiver as a use after move:
+
+```rust
+pub async fn moved_before(text: String) -> usize {
+    let length = text.len(); // recorded as a move of `text`
+    drop(text);              // reported: use of `text` after move
+    leaf().await;
+    length
+}
+```
+
+The compiler recorded a shared borrow of `text` for `text.len()`, so
+`text` was not moved there. `borrow_check_with_all_facts`, and
+`borrow_check_with_loan_facts` which builds on it, set such a finding
+aside. Let `$`m`$` be how the compiler took the receiver of the call the
+finding names as the move (absent when it recorded no receiver borrow
+there), and `$`p`$` say whether that receiver expression is a use of the
+finding's place. The finding is set aside exactly when
+
+```math
+p \;\land\; m \in \{\text{shared borrow},\ \text{mutable borrow},\ \text{two-phase mutable borrow}\}
+```
+
+The findings set aside are returned by
+`RefinedBorrowReport::refuted_by_borrowed_receivers`, so a caller can see
+each one and the reason. Three things never refute a finding:
+
+- a call with no recorded receiver borrow, including one written inside a
+  macro call, where the graph has no call node to attach the fact to;
+- a receiver the compiler took by value or copied;
+- a receiver that is not the finding's place, as in `other.absorb(text)`,
+  where `text` is an argument that really is moved.
+
+On the fixture `tests/fixtures/rust-facts/loans.rs` exactly one finding is
+set aside for this reason, the one above, and it was not a qualified
+finding: the syntactic check reported it without reservation.
+
 ### What does not change
 
 A borrow row says where a borrow starts and of which place, not how long
-it lasts, so on its own it removes no finding. The
+it lasts, so on its own it removes no conflicting-borrow finding. The
 [loan facts](#when-a-borrow-ends) add the extent over which each borrow is
 live; with both, `borrow_check_with_loan_facts` sets aside a
 conflicting-borrow finding when the earlier borrow is over, or when the
@@ -1229,6 +1271,7 @@ written statement of the invariant.
 | [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
 | [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
 | [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
+| [`RustFactsReceiverRefute.v`](../../../formal/rocq/RustFactsReceiverRefute.v) | X0–X4: nothing is added and order is kept, a finding is set aside only for a borrowed receiver that is the place, a missing fact or a receiver taken by value never refutes, a finding of another kind remains, splitting what remains sets nothing more aside | `src/rustfacts/receivers_tests.rs` |
 | [`RustFactsReconcile.v`](../../../formal/rocq/RustFactsReconcile.v) | M0–M5: every fact is counted once, a fact has no node exactly when no node has its range, the two lists split the compiler-only facts, a family is complete exactly when nothing is compiler-only, totals are sums, a fact joined by two ranges has a node exactly when both do | `src/rustfacts/reconcile_tests.rs` |
 | [`RustFactsChildScan.v`](../../../formal/rocq/RustFactsChildScan.v) | Q0–Q2: the supervisor's child-process list comes only from a stable scan, within a bound | `rust-facts/driver/src/publication.rs` |
 

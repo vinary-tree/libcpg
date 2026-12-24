@@ -20,7 +20,7 @@ api = "borrow_check"
 facts = "site Copy/Move; place-use field Copy; loans"
 status = "implemented"
 entry = "rustfacts::borrow_check_with_loan_facts"
-change = "a qualified use-after-move finding disappears when it rested only on a move the compiler made a copy (of a whole local or of a field), or when the move and the later use take different fields of one local; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields of one local"
+change = "a qualified use-after-move finding disappears when it rested only on a move the compiler made a copy (of a whole local or of a field), or when the move and the later use take different fields of one local; a use-after-move finding disappears when its move is a method call that only borrowed its receiver; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields of one local"
 
 [[consumer]]
 api = "analyze_effects"

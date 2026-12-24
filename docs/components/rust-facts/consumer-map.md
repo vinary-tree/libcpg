@@ -25,7 +25,7 @@ libcpg item, so the map cannot drift from the code silently.
 | Analysis | Fact family | Status | Observable change |
 |---|---|---|---|
 | `place_capability_graph` | site Copy/Move, field Copy | implemented (`rustfacts::place_capability_graph_with_all_facts`) | a move assumed for lack of type evidence is removed when the compiler copied the operand |
-| `borrow_check` | site Copy/Move, field Copy, loans | implemented (`rustfacts::borrow_check_with_loan_facts`) | a qualified use-after-move finding resting only on such a move disappears; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields |
+| `borrow_check` | site Copy/Move, field Copy, loans | implemented (`rustfacts::borrow_check_with_loan_facts`) | a qualified use-after-move finding resting only on such a move disappears; a use-after-move finding disappears when its move is a method call that only borrowed its receiver; a conflicting-borrow finding disappears when the earlier borrow is over where the later one is taken, or when the two borrows take different fields |
 | `analyze_effects` | control: unwind action | facts available (`rustfacts::control_summary`) | whether any terminator of a function can unwind in this build, including compiler-inserted assertions |
 | `analyze_exception_flow` | control: unwind action per call | facts available (`rustfacts::join_calls`) | whether a panic in a callee enters cleanup, leaves the caller, or aborts |
 | `resolve_calls` | control: call class; trait resolution | facts available (`rustfacts::join_calls`, `rustfacts::join_call_resolutions`) | a call is known to be declared or indirect, and which definition the compiler resolved it to |

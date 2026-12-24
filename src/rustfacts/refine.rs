@@ -114,6 +114,7 @@ pub struct RefinedBorrowReport {
     applied: Vec<AppliedCopyFact>,
     refuted: Vec<BorrowViolation>,
     ended: Vec<BorrowViolation>,
+    borrowed: Vec<BorrowViolation>,
 }
 
 impl RefinedBorrowReport {
@@ -129,6 +130,7 @@ impl RefinedBorrowReport {
             applied: refined.applied,
             refuted,
             ended: Vec::new(),
+            borrowed: Vec::new(),
         }
     }
 
@@ -157,6 +159,29 @@ impl RefinedBorrowReport {
         self.refuted.extend(disjoint);
         self.violations = kept;
         self
+    }
+
+    /// Moves the findings `split` returns first out of
+    /// [`Self::violations`] and into
+    /// [`Self::refuted_by_borrowed_receivers`]; the findings it returns
+    /// second remain.
+    pub(super) fn set_aside_borrowed_receivers(
+        mut self,
+        split: impl FnOnce(Vec<BorrowViolation>) -> (Vec<BorrowViolation>, Vec<BorrowViolation>),
+    ) -> Self {
+        let (borrowed, kept) = split(core::mem::take(&mut self.violations));
+        self.borrowed.extend(borrowed);
+        self.violations = kept;
+        self
+    }
+
+    /// Use-after-move findings the syntactic check made whose move is a
+    /// method call that, by the compiler's facts, only borrowed its
+    /// receiver (`text.len()` followed by a use of `text`). They are not
+    /// in [`Self::violations`].
+    #[must_use]
+    pub fn refuted_by_borrowed_receivers(&self) -> &[BorrowViolation] {
+        &self.borrowed
     }
 
     /// Conflicting-borrow findings the syntactic check made that the
@@ -288,5 +313,6 @@ pub fn borrow_check_with_facts(
         applied: refined.applied,
         refuted: Vec::new(),
         ended: Vec::new(),
+        borrowed: Vec::new(),
     })
 }

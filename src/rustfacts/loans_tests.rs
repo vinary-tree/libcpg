@@ -290,6 +290,61 @@ mod with_parser {
             .expect("the fixture function is represented")
     }
 
+    #[test]
+    fn a_use_after_a_borrowing_method_call_is_no_use_after_move() {
+        let facts = facts();
+        let cpg = graph(SOURCE);
+        let uses = join_place_uses(&cpg, &facts).expect("the facts describe this source");
+        let sites = site_join(&cpg);
+        let target = function(&cpg, "moved_before");
+        // Without types, `text.len()` is recorded as a move of `text`, so
+        // the later `drop(text)` is reported as a use after move.
+        let before = borrow_check(&cpg, target).expect("the function is analysable");
+        let false_moves: Vec<&BorrowViolation> = before
+            .iter()
+            .filter(|found| found.kind == BorrowViolationKind::UseAfterMove)
+            .collect();
+        assert_eq!(false_moves.len(), 1);
+        assert_eq!(
+            text(&cpg, false_moves[0].conflicting_operation),
+            "text.len()"
+        );
+        assert!(!false_moves[0].qualified);
+        // The compiler borrowed the receiver of that call.
+        assert_eq!(
+            uses.receiver_mode_at(false_moves[0].conflicting_operation),
+            Some(PlaceAccess::SharedBorrow)
+        );
+        let (range, _) = uses
+            .borrowed_receiver_at(false_moves[0].conflicting_operation)
+            .expect("the receiver borrow is recorded");
+        assert_eq!(&SOURCE[range.0..range.1], "text");
+
+        let after = borrow_check_with_all_facts(&cpg, target, &sites, &uses)
+            .expect("the facts describe this source");
+        assert!(after
+            .violations()
+            .iter()
+            .all(|found| found.kind != BorrowViolationKind::UseAfterMove));
+        assert_eq!(after.refuted_by_borrowed_receivers().len(), 1);
+        assert_eq!(&after.refuted_by_borrowed_receivers()[0], false_moves[0]);
+
+        // Over the whole fixture nothing else is set aside for this
+        // reason, and no finding is lost: every finding of the syntactic
+        // check is kept or in exactly one set-aside list.
+        let mut set_aside = 0;
+        for function in cpg.functions() {
+            let report = borrow_check_with_all_facts(&cpg, function.id, &sites, &uses)
+                .expect("the facts describe this source");
+            set_aside += report.refuted_by_borrowed_receivers().len();
+            assert!(report
+                .refuted_by_borrowed_receivers()
+                .iter()
+                .all(|found| !report.violations().contains(found)));
+        }
+        assert_eq!(set_aside, 1);
+    }
+
     fn text(cpg: &CodePropertyGraph, node: NodeId) -> &'static str {
         let range = cpg.node(node).expect("node exists").range;
         &SOURCE[range.start as usize..range.end as usize]
