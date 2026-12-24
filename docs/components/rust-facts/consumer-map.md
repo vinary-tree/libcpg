@@ -30,7 +30,7 @@ libcpg item, so the map cannot drift from the code silently.
 | `analyze_exception_flow` | control: unwind action per call | facts available (`rustfacts::join_calls`) | whether a panic in a callee enters cleanup, leaves the caller, or aborts |
 | `resolve_calls` | control: call class; trait resolution | facts available (`rustfacts::join_calls`, `rustfacts::join_call_resolutions`) | a call is known to be declared or indirect, and which definition the compiler resolved it to |
 | `devirtualize` | trait resolution | available (`rustfacts::join_call_resolutions`) | a trait-method call resolves to the implementation the compiler selected; a `dyn` or generic call gets its candidate implementations and whether the list is complete for this build |
-| `analyze_missing_authz` | trait resolution | available (`rustfacts::join_call_resolutions`) | an authorization check behind a trait method stops being unresolved |
+| `analyze_missing_authz` | trait resolution | implemented (`rustfacts::refine_authz_with_resolutions`) | a missing-check finding is set aside when its site is guarded by calls reaching the same definitions as the guard its peers carry, for example the same method called through another receiver |
 | `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
 | `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
 | `communication_deadlocks` | trait resolution, drop and storage | negative: reports nothing on Rust | none today; see [Analyses with nothing to refine on Rust](#analyses-with-nothing-to-refine-on-rust) |

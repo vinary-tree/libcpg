@@ -33,6 +33,7 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
+mod authz;
 mod cancellation;
 mod closures;
 mod control;
@@ -48,6 +49,10 @@ mod uses;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
+pub use authz::{
+    every_expected_guard_is_covered, refine_authz_with_resolutions, resolved_guards_cover,
+    split_authz_findings, split_by_resolved_guards, RefinedAuthzAnalysis,
+};
 pub use cancellation::{
     cancellation_drops, cancellation_rows, drop_at_cancellation, DropAtCancellation,
     DroppedAtCancellation, StoredType,
@@ -100,6 +105,8 @@ pub use uses::{
     UseWireLimits,
 };
 
+#[cfg(test)]
+mod authz_tests;
 #[cfg(test)]
 mod cancellation_tests;
 #[cfg(test)]

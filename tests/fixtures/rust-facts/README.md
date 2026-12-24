@@ -54,5 +54,11 @@ give up a guard and a string before an await, keep a value of a type
 parameter across one, and keep only integers across another. Its recorded
 label is `/var/tmp/libcpg-rf-receipt/fixture/cancellation.rs`.
 
-All seven fact files were published by one driver executable, whose SHA-256
+`authz.use.complete` is the place-use fact file for `authz.rs`, also
+published with `--publish-use`. Six functions delete a row: four guard
+the deletion with `policy.authorize(user)`, one with the same method
+reached as `self.policy.authorize(user)`, and one does not guard it. Its
+recorded label is `/var/tmp/libcpg-rf-receipt/fixture/authz.rs`.
+
+All eight fact files were published by one driver executable, whose SHA-256
 is `worker.sha256`.

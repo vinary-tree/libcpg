@@ -1,0 +1,38 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title How compiler facts refine the findings of a syntactic analysis
+
+start
+:Run the syntactic analysis, unchanged; <<#E5DBFF>>
+:Its findings, in order; <<#E5DBFF>>
+while (next finding?) is (yes)
+  :Name the assumption the finding rests on\n(a method call moves its receiver,\ntwo guards differ because they are spelled differently, ...); <<#FFF3BF>>
+  if (a compiler fact is attached\nto the graph node in question?) then (no)
+    :Keep the finding; <<#FFC9C9>>
+    note right
+      A missing fact changes nothing:
+      code inside a macro call,
+      a call decided at run time,
+      a fact file for another text
+    end note
+  else (yes)
+    if (the fact contradicts\nthe assumption?) then (no)
+      :Keep the finding; <<#FFC9C9>>
+    else (yes)
+      :Set the finding aside,\nwith the fact as its reason; <<#B2F2BB>>
+    endif
+  endif
+endwhile (no)
+:Refined result for one compilation:\nfindings kept + findings set aside, each once; <<#C3FAE8>>
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#E5DBFF> | syntactic analysis and its output |
+  | <#FFF3BF> | assumption made for lack of type information |
+  | <#B2F2BB> | finding set aside by an attached compiler fact |
+  | <#FFC9C9> | finding that remains |
+  | <#C3FAE8> | result, valid for one compilation |
+end legend
+@enduml

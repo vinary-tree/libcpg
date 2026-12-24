@@ -201,6 +201,17 @@ of its bounds is one of theirs (N4). A stored variable is emitted exactly
 when its suspension and binding are user text and it is new (N5). Every
 emitted loan row obeys the wire rules (N6).
 
+[`RustFactsAuthzRefute.v`](rocq/RustFactsAuthzRefute.v) models the rule
+that sets aside a missing-authorization finding whose site is guarded by
+calls reaching the same definitions as an expected guard. The findings
+set aside and those that remain hold exactly the input findings (Z0). A
+finding is set aside only when it expects a guard and every expected
+guard has a witness covered at its site (Z1). A guard with no call, or
+with a call the compiler did not resolve, is never covered (Z2). Without
+resolved calls at the site nothing is covered (Z3). More calls at the
+site never uncover a guard (Z4). A finding that expects no guard always
+remains (Z5).
+
 [`RustFactsCancellation.v`](rocq/RustFactsCancellation.v) models the list
 of variables dropped when an async body is cancelled at an await. A lemma
 states the list's exact content: a row exists exactly when the variable is

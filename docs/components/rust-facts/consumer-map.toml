@@ -53,9 +53,9 @@ change = "a trait-method call resolves to the one implementation the compiler se
 [[consumer]]
 api = "analyze_missing_authz"
 facts = "trait resolution: resolved callee per call"
-status = "available"
-entry = "rustfacts::join_call_resolutions"
-change = "an authorization check reached through a trait method stops being an unresolved call"
+status = "implemented"
+entry = "rustfacts::refine_authz_with_resolutions"
+change = "a missing-check finding is set aside when its site is guarded by calls that reach the same definitions as the guard its peers carry, such as the same method called through another receiver; arguments and the sense of the condition are not compared"
 
 [[consumer]]
 api = "analyze_resource_leaks"
