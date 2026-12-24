@@ -12,7 +12,7 @@ use libcpg_rust_fact_wire::uses::{UseArtifact, UseLedger};
 use proptest::prelude::*;
 
 mod support;
-use support::{SOURCE_BYTES, base, closing, no_resolutions, trusted};
+use support::{SOURCE_BYTES, base, closing, no_locks, no_resolutions, trusted};
 
 /// An artifact with no rows but the given loan rows.
 fn artifact(loans: LoanRows) -> EventArtifact {
@@ -30,6 +30,7 @@ fn artifact(loans: LoanRows) -> EventArtifact {
         capture_ledgers: empty(),
         resolution: no_resolutions(),
         loans,
+        locks: no_locks(),
     }
 }
 

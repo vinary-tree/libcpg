@@ -29,6 +29,7 @@
 //! is documented in `docs/use-v1.md`.
 
 use crate::loans::{self, LoanRows};
+use crate::locks::{self, LockRows};
 use crate::resolution::{self, ResolutionRows};
 use crate::uses::{
     self, UseArtifact, UseLedger, UseLimits, check_closed_counts, pack_ledger, reserve, u32_at,
@@ -188,6 +189,10 @@ pub struct EventArtifact {
     /// Loans and the variables each suspension stores, with their
     /// per-body ledgers ([`crate::loans`]).
     pub loans: LoanRows,
+    /// Lock acquisitions, with their per-body ledgers
+    /// ([`crate::locks`]). Not reported by a file written before these
+    /// rows existed.
+    pub locks: LockRows,
 }
 
 /// Admission bounds for a file with place events.
@@ -204,6 +209,8 @@ pub struct EventLimits {
     pub resolutions: usize,
     /// Most rows accepted of each loan kind: loans and stored variables.
     pub loans: usize,
+    /// Most lock-acquisition rows accepted.
+    pub locks: usize,
 }
 
 impl EventLimits {
@@ -212,14 +219,24 @@ impl EventLimits {
     #[must_use]
     pub const fn local_test() -> Self {
         let mut uses = UseLimits::local_test();
-        uses.base.extensions =
-            16_384 + 16_384 + 16_384 + 4_096 + 12_288 + 3 * 8_192 + 4_096 + 2 * 8_192 + 4_096;
+        uses.base.extensions = 16_384
+            + 16_384
+            + 16_384
+            + 4_096
+            + 12_288
+            + 3 * 8_192
+            + 4_096
+            + 2 * 8_192
+            + 4_096
+            + 4_096
+            + 4_096;
         Self {
             uses,
             events: 16_384,
             captures: 4_096,
             resolutions: 8_192,
             loans: 8_192,
+            locks: 4_096,
         }
     }
 }
@@ -449,12 +466,17 @@ pub fn encode(
     if artifact.loans.loans.len().max(artifact.loans.stored.len()) > limits.loans {
         return Err(Error::Limit("loans"));
     }
+    if artifact.locks.acquisitions.len() > limits.locks {
+        return Err(Error::Limit("lock acquisitions"));
+    }
     let base = &artifact.uses.base;
     if artifact
         .ledgers
         .len()
         .max(artifact.capture_ledgers.len())
         .max(resolved.ledgers.len())
+        .max(artifact.loans.ledgers.len())
+        .max(artifact.locks.ledgers.len())
         > limits.uses.base.bodies
     {
         return Err(Error::Limit("bodies"));
@@ -530,6 +552,13 @@ pub fn encode(
             bodies,
             source.byte_length,
         )?;
+        let lock_frames = locks::frames(
+            &artifact.locks,
+            body_map,
+            source.id,
+            bodies,
+            source.byte_length,
+        )?;
         let mut frames = reserve(
             events.len()
                 + ledgers.len()
@@ -537,7 +566,8 @@ pub fn encode(
                 + capture_ledgers.len()
                 + suspensions.len()
                 + resolution_frames.len()
-                + loan_frames.len(),
+                + loan_frames.len()
+                + lock_frames.len(),
         )?;
         for event in &events {
             frames.push(Extension {
@@ -571,6 +601,7 @@ pub fn encode(
         }
         frames.extend(resolution_frames);
         frames.extend(loan_frames);
+        frames.extend(lock_frames);
         Ok(frames)
     })
 }
@@ -595,6 +626,7 @@ pub fn decode(
     let mut suspensions = Vec::new();
     let mut resolved = ResolutionRows::default();
     let mut loan_rows = LoanRows::default();
+    let mut lock_rows = LockRows::default();
     let uses = uses::decode_with(bytes, trusted_sources, &limits.uses, |extension| {
         match extension.tag {
             PLACE_EVENT_TAG => {
@@ -653,6 +685,11 @@ pub fn decode(
                     extension,
                     limits.loans,
                     limits.uses.base.bodies,
+                )? && !locks::accept(
+                    &mut lock_rows,
+                    extension,
+                    limits.locks,
+                    limits.uses.base.bodies,
                 )? {
                     return Err(Error::UnsupportedSchema);
                 }
@@ -680,6 +717,7 @@ pub fn decode(
     check_captures_closed(&captures, &capture_ledgers, bodies)?;
     resolution::finish(&mut resolved, bodies, source_bytes)?;
     loans::finish(&mut loan_rows, bodies, source_bytes)?;
+    locks::finish(&mut lock_rows, bodies, source_bytes)?;
     Ok(EventArtifact {
         uses,
         events,
@@ -689,5 +727,6 @@ pub fn decode(
         capture_ledgers,
         resolution: resolved,
         loans: loan_rows,
+        locks: lock_rows,
     })
 }

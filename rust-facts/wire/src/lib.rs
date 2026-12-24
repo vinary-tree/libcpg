@@ -10,6 +10,7 @@
 pub mod control;
 pub mod events;
 pub mod loans;
+pub mod locks;
 mod model;
 pub mod receipt;
 pub mod resolution;

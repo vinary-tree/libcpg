@@ -8,6 +8,7 @@
 
 use libcpg_rust_fact_wire::events::{Capture, PlaceEvent, Suspension};
 use libcpg_rust_fact_wire::loans::LoanRows;
+use libcpg_rust_fact_wire::locks::LockRows;
 use libcpg_rust_fact_wire::resolution::ResolutionRows;
 use libcpg_rust_fact_wire::uses::{
     ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW, ACCESS_TWO_PHASE_MUT_BORROW,
@@ -145,6 +146,8 @@ pub struct UseRows {
     /// Loans and the variables each suspension keeps, with one ledger
     /// per scanned body (`loans.rs`).
     pub loans: LoanRows,
+    /// Lock acquisitions, with one ledger per scanned body (`locks.rs`).
+    pub locks: LockRows,
 }
 
 /// What the scanner observed about one variable a closure or async body

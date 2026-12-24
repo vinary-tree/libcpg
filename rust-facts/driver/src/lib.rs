@@ -15,6 +15,7 @@ extern crate rustc_trait_selection;
 
 mod control;
 mod loans;
+mod locks;
 mod place_use;
 mod publication;
 mod resolution;
@@ -22,6 +23,10 @@ mod structural;
 pub use loans::{
     BlockShape, LIVE_POINT_CAP, LOAN_ROW_CAP, LoanObservation, LoanPredicate, LoanShape, Point,
     StoredPredicate, classify_loan, classify_stored, live_extent, live_points, loan_row,
+};
+pub use locks::{
+    Holder, LOCK_ROW_CAP, LockMethod, LockObservation, LockPredicate, NamedDefinition, Origin,
+    Resource, TRACE_CAP, classify_lock, lock_row, trace_guard, trace_resource,
 };
 pub use place_use::{
     CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess,

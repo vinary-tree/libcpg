@@ -244,7 +244,7 @@ pub const fn call_row(observation: CallObservation) -> CallResolution {
     row
 }
 
-fn definition_hash(tcx: TyCtxt<'_>, definition: DefId) -> [u8; 16] {
+pub(crate) fn definition_hash(tcx: TyCtxt<'_>, definition: DefId) -> [u8; 16] {
     let path = tcx.def_path_hash(definition);
     let mut hash = [0; 16];
     hash[..8].copy_from_slice(&path.stable_crate_id().as_u64().to_le_bytes());
@@ -255,7 +255,7 @@ fn definition_hash(tcx: TyCtxt<'_>, definition: DefId) -> [u8; 16] {
 /// The range a consumer joins a definition on: the name of a function or
 /// method, or the whole expression of a closure. `None` when the
 /// definition is not written in the admitted source file.
-fn definition_range(
+pub(crate) fn definition_range(
     tcx: TyCtxt<'_>,
     snapshot: &SourceSnapshot,
     definition: DefId,

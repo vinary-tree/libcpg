@@ -110,6 +110,11 @@ pub fn no_resolutions() -> ResolutionRows {
     }
 }
 
+/// Lock rows of a producer that does not report locks.
+pub fn no_locks() -> libcpg_rust_fact_wire::locks::LockRows {
+    libcpg_rust_fact_wire::locks::LockRows::default()
+}
+
 /// Loan rows with no row and ledgers that close.
 pub fn no_loans() -> LoanRows {
     LoanRows {

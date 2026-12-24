@@ -5,6 +5,7 @@
 
 use super::control::{ControlClosure, ControlRows};
 use super::loans::record_loans;
+use super::locks::record_locks;
 use super::place_use::{
     CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, UseRows,
     classify_capture, classify_place_event, classify_place_use, count_candidate, wire_path,
@@ -238,12 +239,17 @@ pub(crate) fn scan(
                 .ledgers
                 .try_reserve(1)
                 .map_err(|_| DriverError::ResourceLimit)?;
+            rows.locks
+                .ledgers
+                .try_reserve(1)
+                .map_err(|_| DriverError::ResourceLimit)?;
             for ledgers in [
                 &mut rows.ledgers,
                 &mut rows.event_ledgers,
                 &mut rows.capture_ledgers,
                 &mut rows.resolution.ledgers,
                 &mut rows.loans.ledgers,
+                &mut rows.locks.ledgers,
             ] {
                 ledgers.push(UseLedger {
                     body: body_id,
@@ -423,6 +429,10 @@ pub(crate) fn scan(
         }
         if let Some(rows) = &mut uses {
             record_local_types(tcx, snapshot, owner, &mir, rows, body_id, || {
+                total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                Ok(())
+            })?;
+            record_locks(tcx, snapshot, &mir, rows, body_id, || {
                 total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
                 Ok(())
             })?;
@@ -952,6 +962,7 @@ fn encode_place_uses(
             capture_ledgers: rows.capture_ledgers,
             resolution: rows.resolution,
             loans: rows.loans,
+            locks: rows.locks,
         },
         &[trusted],
         &EventLimits::local_test(),

@@ -15,7 +15,7 @@ use libcpg_rust_fact_wire::uses::{UseArtifact, UseLedger};
 use proptest::prelude::*;
 
 mod support;
-use support::{SOURCE_BYTES, base, closing, no_loans, trusted};
+use support::{SOURCE_BYTES, base, closing, no_loans, no_locks, trusted};
 
 const DECLARED: [u8; 16] = [0x11; 16];
 const IMPLEMENTED: [u8; 16] = [0x22; 16];
@@ -36,6 +36,7 @@ fn artifact(resolution: ResolutionRows) -> EventArtifact {
         capture_ledgers: empty(),
         resolution,
         loans: no_loans(),
+        locks: no_locks(),
     }
 }
 

@@ -12,7 +12,7 @@ use libcpg_rust_fact_wire::uses::{self, UseArtifact, UseLedger, UseLimits};
 use proptest::prelude::*;
 
 mod support;
-use support::{SOURCE_BYTES, base, closing, no_loans, no_resolutions, trusted};
+use support::{SOURCE_BYTES, base, closing, no_loans, no_locks, no_resolutions, trusted};
 
 fn artifact(events: Vec<PlaceEvent>, ledgers: Vec<UseLedger>) -> EventArtifact {
     EventArtifact {
@@ -28,6 +28,7 @@ fn artifact(events: Vec<PlaceEvent>, ledgers: Vec<UseLedger>) -> EventArtifact {
         capture_ledgers: closing(core::iter::empty(), 0),
         resolution: no_resolutions(),
         loans: no_loans(),
+        locks: no_locks(),
     }
 }
 

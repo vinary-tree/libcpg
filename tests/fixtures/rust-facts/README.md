@@ -88,8 +88,26 @@ name, a trait method with two implementations, a mutual recursion through
 one of them, a direct recursion, and a call through a trait object. Its
 recorded label is `/var/tmp/libcpg-rf-receipt/fixture/callgraph.rs`.
 
-All eleven fact files were published by one driver executable, whose SHA-256
-is `worker.sha256`.
+`locks.use.complete` is the place-use fact file for `locks.rs`, also
+published with `--publish-use`. Its source takes standard-library locks:
+two `static` mutexes in opposite orders in two functions, two mutex
+fields in opposite orders in two methods, two reader-writer locks read in
+opposite orders, a guard dropped before the next lock is taken, an early
+return under a guard, a temporary guard, a writer bound by `if let`,
+`try_lock`, a user method named `lock`, a lock that arrives as a
+parameter, and a guard kept and not kept across an `.await`. Its recorded
+label is `/var/tmp/libcpg-rf-receipt/fixture/locks.rs`.
+`rust-facts/driver/tests/fixtures/locks.rs` is a copy of the source for
+the driver's own tests.
+
+All twelve fact files were published by one driver executable, whose SHA-256
+is `worker.sha256`. A change to the driver changes that executable, so all
+twelve are published again together.
+
+`before-locks/callgraph.use.complete` is the fact file for `callgraph.rs`
+as an earlier driver published it, before lock facts existed, with that
+driver's digest in `before-locks/worker.sha256`. It is kept to test that a
+file of the earlier format is still accepted and reports no locks.
 
 `controls/` holds the differential controls: one table per control, a
 manifest, and the CodeQL query. See
