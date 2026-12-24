@@ -201,6 +201,16 @@ of its bounds is one of theirs (N4). A stored variable is emitted exactly
 when its suspension and binding are user text and it is new (N5). Every
 emitted loan row obeys the wire rules (N6).
 
+[`RustFactsCancellation.v`](rocq/RustFactsCancellation.v) models the list
+of variables dropped when an async body is cancelled at an await. A lemma
+states the list's exact content: a row exists exactly when the variable is
+stored at the suspension and has a type fact, in the body that suspends
+there, whose type needs or may need drop. From it: every row rests on
+those two facts (Y0); a type that needs no drop is never listed (Y1);
+without stored facts or without type facts nothing is listed (Y2); every
+stored variable that may need drop is listed (Y3); one more fact never
+removes a row (Y4).
+
 [`RustFactsReceiverRefute.v`](rocq/RustFactsReceiverRefute.v) models the
 rule that sets aside a use-after-move finding whose move was a method
 call that only borrowed its receiver. The findings set aside and those

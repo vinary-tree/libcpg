@@ -1038,6 +1038,80 @@ The compiler keeps the slot of `text` because it was borrowed by
 future is `Send`. The query reports what the compiler does, not what a
 more precise analysis could conclude.
 
+### What a cancellation at an await drops
+
+An async body is **cancelled** by dropping its future while it is
+suspended at an await. The body does not run further; the values the
+suspended state holds are dropped. A lock guard is released, a buffer is
+freed, a half-finished transaction is rolled back by its guard. Which
+values those are decides whether cancelling at that await is harmless.
+
+`cancellation_drops` lists them. For each suspension it takes the
+variables the compiler stores there and keeps those whose type, in the
+suspending body, needs or may need drop:
+
+```rust
+pub async fn checkpoint(text: String, count: u32) -> usize {
+    let guard = Guard(count);
+    let scratch = String::from("done");
+    drop(scratch);
+    let first = leaf().await;   // cancelling here drops: text, guard
+    let size = text.len() + first as usize;
+    drop(guard);
+    let second = leaf().await;  // cancelling here drops: text
+    size + second as usize + text.len()
+}
+```
+
+```
+               scratch  guard   text
+  let guard       ·       █       █
+  let scratch     █       █       █
+  drop(scratch)   ░       █       █
+  ── await 1 ──   ░       █       █     dropped on cancel: text, guard
+  drop(guard)     ░       ░       █
+  ── await 2 ──   ░       ░       █     dropped on cancel: text
+
+  █ holds a value    ░ in scope, value given up    · not yet declared
+```
+
+Let `$`K(s)`$` be the variables the compiler stores at suspension
+`$`s`$`, `$`b(s)`$` the body that suspends there, and `$`d(v, b)`$` the
+compiler's answer to "does the type of `$`v`$` in body `$`b`$` need
+drop". The list for `$`s`$` is
+
+```math
+\{\, v \in K(s) \;:\; d(v, b(s)) \ne \text{no} \,\}
+```
+
+and each row says whether the answer was `Needed` or `Undecided`.
+
+| Row field | Meaning |
+|---|---|
+| `suspension`, `await_node` | the suspension, and its await expression when the graph has one |
+| `declaration` | the binding of the variable |
+| `drop` | `Needed`: the compiler treats the type as needing drop. `Undecided`: it could not decide |
+| `stored`, `local_type` | the two facts the row rests on |
+
+The scope-based list
+([`variables_in_scope_across_suspensions`](#which-variables-are-in-scope-across-a-suspension))
+cannot give this answer. At the second await above it lists `text`,
+`guard` and `scratch` as in scope and needing drop, because it does not
+track that `guard` and `scratch` were given up. On the fixture
+`tests/fixtures/rust-facts/cancellation.rs` the compiler's list is `text`
+and `guard` at the first await and `text` alone at the second.
+
+Three limits:
+
+- **A row means "may be dropped".** The compiler keeps a slot for a
+  variable whose value was moved out on some path when it was borrowed
+  earlier, and such a slot is listed.
+- **A type parameter is `Needed`.** For `value: T` the compiler answers
+  that `T` needs drop, because some instantiation may.
+- **The list is no proof of absence.** A stored variable without a type
+  fact is not listed, and an await written inside a macro call has rows
+  but no `await_node`.
+
 ### What this family does not carry
 
 - **Which place a loan borrows.** The loan row has the borrow expression's
@@ -1271,6 +1345,7 @@ written statement of the invariant.
 | [`RustFactsLoanWire.v`](../../../formal/rocq/RustFactsLoanWire.v) | B0–B6: the loan and stored-variable row layouts and acceptance rules; a range outside the live extent is outside the borrow; only a two-phase loan is activated; one ledger per body; unique keys | `rust-facts/wire/tests/loans.rs` |
 | [`RustFactsLoans.v`](../../../formal/rocq/RustFactsLoans.v) | N0–N6: which loans the driver reports, the live points are exactly those reachable without entering an out-of-scope point, the extent contains the borrow and every live range, every emitted row obeys the wire rules | `rust-facts/driver/tests/loans.rs` |
 | [`RustFactsLoanJoin.v`](../../../formal/rocq/RustFactsLoanJoin.v) | H0–H6: admission agrees with the wire, a finding is refuted exactly when every loan of the earlier borrow is over, no fact refutes nothing, a refuted later borrow shares no byte with a live extent, nothing is lost in the split, every fact is attached or compiler-only, different fields overlap in neither direction | `src/rustfacts/loans_tests.rs` |
+| [`RustFactsCancellation.v`](../../../formal/rocq/RustFactsCancellation.v) | Y0–Y4: every row has a stored fact and a type fact in the suspending body, a type that needs no drop is never listed, without stored or type facts nothing is listed, every stored variable that may need drop is listed, another fact never removes a row | `src/rustfacts/cancellation_tests.rs` |
 | [`RustFactsReceiverRefute.v`](../../../formal/rocq/RustFactsReceiverRefute.v) | X0–X4: nothing is added and order is kept, a finding is set aside only for a borrowed receiver that is the place, a missing fact or a receiver taken by value never refutes, a finding of another kind remains, splitting what remains sets nothing more aside | `src/rustfacts/receivers_tests.rs` |
 | [`RustFactsReconcile.v`](../../../formal/rocq/RustFactsReconcile.v) | M0–M5: every fact is counted once, a fact has no node exactly when no node has its range, the two lists split the compiler-only facts, a family is complete exactly when nothing is compiler-only, totals are sums, a fact joined by two ranges has a node exactly when both do | `src/rustfacts/reconcile_tests.rs` |
 | [`RustFactsChildScan.v`](../../../formal/rocq/RustFactsChildScan.v) | Q0–Q2: the supervisor's child-process list comes only from a stable scan, within a bound | `rust-facts/driver/src/publication.rs` |

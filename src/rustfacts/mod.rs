@@ -33,6 +33,7 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
+mod cancellation;
 mod closures;
 mod control;
 mod join;
@@ -47,6 +48,10 @@ mod uses;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
+pub use cancellation::{
+    cancellation_drops, cancellation_rows, drop_at_cancellation, DropAtCancellation,
+    DroppedAtCancellation, StoredType,
+};
 pub use closures::{
     admit_capture, admit_suspension, declaring_statement_end, join_captures, join_suspensions,
     place_capture, scope_spans_suspension, variables_in_scope_across_suspensions, CaptureFact,
@@ -95,6 +100,8 @@ pub use uses::{
     UseWireLimits,
 };
 
+#[cfg(test)]
+mod cancellation_tests;
 #[cfg(test)]
 mod closures_tests;
 #[cfg(test)]

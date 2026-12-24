@@ -145,7 +145,10 @@ gives the variables an async body stores across each suspension
 (`join_stored_variables`), which is the compiler's own list;
 `variables_in_scope_across_suspensions` remains as the upper bound that
 needs no borrow checking. `not_send_stored_across_suspensions` reports the
-stored variables that are not `Send`.
+stored variables that are not `Send`, and `cancellation_drops` reports the
+stored variables that are dropped when the body is cancelled at each
+await. The latter is a query of its own: no existing analysis reports
+cancellation points on Rust, so it refines none.
 
 Not produced: regions and outlives constraints themselves, the set of
 live statements of a loan (only its enclosing range), and facts for

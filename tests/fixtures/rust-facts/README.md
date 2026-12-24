@@ -48,5 +48,11 @@ represents with code it does not: arguments of `vec!` and `assert!`
 the `?` operator, closures, an `async` block and awaits. Its recorded label
 is `/var/tmp/libcpg-rf-receipt/fixture/reconcile.rs`.
 
-All six fact files were published by one driver executable, whose SHA-256
+`cancellation.use.complete` is the place-use fact file for
+`cancellation.rs`, also published with `--publish-use`. Its async bodies
+give up a guard and a string before an await, keep a value of a type
+parameter across one, and keep only integers across another. Its recorded
+label is `/var/tmp/libcpg-rf-receipt/fixture/cancellation.rs`.
+
+All seven fact files were published by one driver executable, whose SHA-256
 is `worker.sha256`.
