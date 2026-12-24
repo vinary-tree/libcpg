@@ -1059,13 +1059,18 @@ On the fixture `tests/fixtures/rust-facts/reconcile.rs`:
 |---|---|---|---|---|---|
 | `PlaceUses` | the range of the used expression | 19 | 5 | 1 | 13 |
 | `StorageAndDrops` | the range of the variable's binding | 39 | 38 | 0 | 1 |
+| `Calls` | the range of the call expression | 9 | 7 | 2 | 0 |
+| `VariableTypes` | the range of the variable's binding | 12 | 11 | 0 | 1 |
 
 The one place use without a node is `pair.right` in
 `vec![copied, pair.right.len()]`. The thirteen that are not joinable have
 a node but no ownership relation of the graph to pair with: uses of whole
 variables (those are the [site facts](#join)), operands of arithmetic, and
 the closure expression. The one event that is not joinable belongs to the
-pattern of a `for` loop.
+pattern of a `for` loop, and so does the one variable type. The two calls
+without a node are `pair.right.len()` inside `vec![..]` and `items.len()`
+inside `assert!(..)`: for those the compiler knows which definition is
+reached, and the graph has no call node to say it about.
 
 The report is valid for one compilation and one graph. It is refused, not
 partially filled, when the graph does not carry the source text the facts

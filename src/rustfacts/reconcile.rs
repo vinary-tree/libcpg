@@ -17,7 +17,10 @@
 //! `formal/rocq/RustFactsReconcile.v` (M0 to M4).
 
 use super::closures::{checked_source, nodes_with_ranges};
-use super::{join_place_uses, join_variable_lifetimes, FactUnit, JoinRefusal, RustUseFacts};
+use super::{
+    join_call_resolutions, join_local_types, join_place_uses, join_variable_lifetimes, FactUnit,
+    JoinRefusal, RustUseFacts,
+};
 use crate::CodePropertyGraph;
 
 /// A kind of compiler fact that is joined to graph nodes.
@@ -30,6 +33,11 @@ pub enum FactFamily {
     /// Storage and drop events of variables
     /// ([`join_variable_lifetimes`]).
     StorageAndDrops,
+    /// Which definition each call reaches
+    /// ([`join_call_resolutions`]).
+    Calls,
+    /// Marker traits of each variable's type ([`join_local_types`]).
+    VariableTypes,
 }
 
 /// Why a fact is attached to no graph node.
@@ -189,7 +197,7 @@ pub fn reconcile(
         .collect();
     node_ranges.sort_unstable();
     node_ranges.dedup();
-    let mut families = Vec::with_capacity(2);
+    let mut families = Vec::with_capacity(4);
 
     let uses = join_place_uses(cpg, facts)?;
     let ranges: Vec<(usize, usize)> = facts
@@ -214,6 +222,32 @@ pub fn reconcile(
         FactFamily::StorageAndDrops,
         &ranges,
         lifetimes.compiler_only(),
+        &node_ranges,
+    ));
+
+    let calls = join_call_resolutions(cpg, facts)?;
+    let ranges: Vec<(usize, usize)> = facts
+        .calls()
+        .iter()
+        .map(|call| (call.call_start, call.call_end))
+        .collect();
+    families.push(reconcile_family(
+        FactFamily::Calls,
+        &ranges,
+        calls.compiler_only(),
+        &node_ranges,
+    ));
+
+    let types = join_local_types(cpg, facts)?;
+    let ranges: Vec<(usize, usize)> = facts
+        .local_types()
+        .iter()
+        .map(|local| (local.declaration_start, local.declaration_end))
+        .collect();
+    families.push(reconcile_family(
+        FactFamily::VariableTypes,
+        &ranges,
+        types.compiler_only(),
         &node_ranges,
     ));
 

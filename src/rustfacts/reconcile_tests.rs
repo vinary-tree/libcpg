@@ -196,6 +196,42 @@ pub(crate) mod with_parser {
     }
 
     #[test]
+    fn calls_and_variable_types_are_counted_with_the_reason_each_is_unattached() {
+        let facts = facts();
+        let cpg = graph(SOURCE);
+        let report = reconcile(&cpg, &facts).expect("the facts describe this source");
+
+        let calls = report
+            .family(FactFamily::Calls)
+            .expect("the family is reported");
+        let join = join_call_resolutions(&cpg, &facts).expect("joins");
+        assert_eq!(calls.attached(), join.matched().len());
+        assert_eq!((calls.facts, calls.attached()), (9, 7));
+        let call = |fact: usize| (facts.calls()[fact].call_start, facts.calls()[fact].call_end);
+        // Both are written inside a macro call: `vec![..]` and `assert!(..)`.
+        assert_eq!(
+            texts(&calls.no_node, call),
+            ["pair.right.len()", "items.len()"]
+        );
+        assert!(calls.not_joinable.is_empty());
+
+        let types = report
+            .family(FactFamily::VariableTypes)
+            .expect("the family is reported");
+        let join = join_local_types(&cpg, &facts).expect("joins");
+        assert_eq!(types.attached(), join.matched().len());
+        assert_eq!((types.facts, types.attached()), (12, 11));
+        assert!(types.no_node.is_empty());
+        let binding = |fact: usize| {
+            (
+                facts.local_types()[fact].declaration_start,
+                facts.local_types()[fact].declaration_end,
+            )
+        };
+        assert_eq!(texts(&types.not_joinable, binding), ["value"]);
+    }
+
+    #[test]
     fn a_report_is_refused_for_another_text() {
         let facts = facts();
         let other = graph("fn other() {}\n");
