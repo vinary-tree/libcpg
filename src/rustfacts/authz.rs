@@ -224,11 +224,11 @@ pub struct ParameterEvidence {
     pub declared_at_the_parameter_start: bool,
     /// The compiler says the parameter's type is `Copy`.
     pub copy: TypeProperty,
-    /// The parameter's written type is a primitive scalar (`u32`, `bool`,
-    /// ...) and the file declares nothing else by that name.
+    /// The parsed parameter is `name: T` with `T` a primitive scalar
+    /// (`u32`, `bool`, ...) that nothing in the parsed file redeclares.
     pub plain_scalar_type: bool,
-    /// The enclosing function's body declares no item, import or macro
-    /// call: nothing in it but variables can bind a name.
+    /// The parsed body of the enclosing function holds no item, import
+    /// or macro call: nothing in it but `let` variables can bind a name.
     pub body_declares_only_variables: bool,
 }
 
@@ -257,241 +257,160 @@ pub fn parameter_is_proved(evidence: ParameterEvidence) -> bool {
 }
 
 /// The primitive scalar types: values that hold no reference.
-const SCALAR_TYPES: [&str; 17] = [
+const SCALAR_TYPES: [&str; 16] = [
     "bool", "char", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
-    "isize", "f32", "f64", "()",
+    "isize", "f32", "f64",
 ];
 
-/// Words that introduce something other than a variable in a block.
-const ITEM_WORDS: [&str; 13] = [
-    "use",
-    "const",
-    "static",
-    "fn",
-    "mod",
-    "extern",
-    "impl",
-    "enum",
-    "struct",
-    "trait",
-    "union",
-    "type",
-    "macro_rules",
-];
+/// The source text of `node`.
+fn text_of<'source>(cpg: &CodePropertyGraph, source: &'source str, node: NodeId) -> &'source str {
+    cpg.node(node)
+        .and_then(|found| source.get(found.range.start as usize..found.range.end as usize))
+        .unwrap_or("")
+}
 
-/// Words after which a name is being declared as a type.
-const TYPE_DECLARING_WORDS: [&str; 5] = ["type", "struct", "enum", "union", "trait"];
+/// The identifier a piece of text starts with, `r#` dropped.
+fn leading_name(text: &str) -> &str {
+    let text = plain_name(text);
+    let end = text
+        .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .unwrap_or(text.len());
+    &text[..end]
+}
 
-/// Words after which `Name<...>` or `<...>` declares generic parameters.
-const GENERIC_DECLARING_WORDS: [&str; 7] =
-    ["fn", "struct", "enum", "union", "trait", "type", "impl"];
-
-/// Splits Rust text into tokens: identifiers and numbers, `->`, `=>`,
-/// and single punctuation characters. White space and comments (nested
-/// block comments included) are dropped, a raw identifier loses its
-/// `r#`, and a string or character literal becomes the one token `""`,
-/// so that no word in a comment or a literal is taken for code and no
-/// comment can sit unseen between two words.
-///
-/// `None` when a comment or literal is not closed.
-fn words(text: &str) -> Option<Vec<String>> {
-    let characters: Vec<char> = text.chars().collect();
+/// Whether `name` occurs in `text` as a whole word.
+fn names_word(text: &str, name: &str) -> bool {
     let is_word = |character: char| character.is_alphanumeric() || character == '_';
-    let mut found = Vec::new();
-    let mut index = 0_usize;
-    // Skips a string body that starts after its opening quote and ends at
-    // a quote followed by `hashes` hash signs. Returns the index after it.
-    let skip_string = |mut at: usize, hashes: usize, escapes: bool| -> Option<usize> {
-        loop {
-            match *characters.get(at)? {
-                '\\' if escapes => at += 2,
-                '"' if (1..=hashes).all(|offset| characters.get(at + offset) == Some(&'#')) => {
-                    return Some(at + 1 + hashes);
-                }
-                _ => at += 1,
-            }
-        }
-    };
-    while let Some(&character) = characters.get(index) {
-        let next = characters.get(index + 1).copied();
-        match character {
-            _ if character.is_whitespace() => index += 1,
-            '/' if next == Some('/') => {
-                while characters.get(index).is_some_and(|&inner| inner != '\n') {
-                    index += 1;
-                }
-            }
-            '/' if next == Some('*') => {
-                let mut depth = 1_usize;
-                index += 2;
-                while depth > 0 {
-                    match (*characters.get(index)?, characters.get(index + 1).copied()) {
-                        ('/', Some('*')) => {
-                            depth += 1;
-                            index += 2;
-                        }
-                        ('*', Some('/')) => {
-                            depth -= 1;
-                            index += 2;
-                        }
-                        _ => index += 1,
-                    }
-                }
-            }
-            '"' => {
-                index = skip_string(index + 1, 0, true)?;
-                found.push("\"\"".to_owned());
-            }
-            '\'' => {
-                // A character literal is `'x'` or starts with an escape;
-                // anything else is a lifetime, kept as `'` and its name.
-                if next == Some('\\') {
-                    index += 2;
-                    while *characters.get(index)? != '\'' {
-                        index += if characters[index] == '\\' { 2 } else { 1 };
-                    }
-                    index += 1;
-                    found.push("\"\"".to_owned());
-                } else if characters.get(index + 2) == Some(&'\'') {
-                    index += 3;
-                    found.push("\"\"".to_owned());
-                } else {
-                    index += 1;
-                    found.push("'".to_owned());
-                }
-            }
-            _ if is_word(character) => {
-                let start = index;
-                while characters.get(index).is_some_and(|&inner| is_word(inner)) {
-                    index += 1;
-                }
-                let word: String = characters[start..index].iter().collect();
-                let hashes = characters[index..]
-                    .iter()
-                    .take_while(|&&inner| inner == '#')
-                    .count();
-                let after_hashes = characters.get(index + hashes).copied();
-                match word.as_str() {
-                    "b" | "c" if characters.get(index) == Some(&'"') => {
-                        index = skip_string(index + 1, 0, true)?;
-                        found.push("\"\"".to_owned());
-                    }
-                    "r" | "br" | "cr" if after_hashes == Some('"') => {
-                        index = skip_string(index + hashes + 1, hashes, false)?;
-                        found.push("\"\"".to_owned());
-                    }
-                    "r" if hashes == 1 && after_hashes.is_some_and(is_word) => index += 1,
-                    _ => found.push(word),
-                }
-            }
-            '-' | '=' if next == Some('>') => {
-                found.push(format!("{character}>"));
-                index += 2;
-            }
-            _ => {
-                found.push(character.to_string());
-                index += 1;
-            }
-        }
-    }
-    Some(found)
+    text.match_indices(name).any(|(start, _)| {
+        !text[..start].chars().next_back().is_some_and(is_word)
+            && !text[start + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_word)
+    })
 }
 
-/// Whether the text of a function body declares nothing but variables:
-/// it has no item or import word and no macro call (`name!(`, `name![`,
-/// `name!{`), which could expand to one. Text that cannot be split into
-/// tokens declares more.
-#[must_use]
-pub fn body_declares_only_variables(body: &str) -> bool {
-    let Some(body) = words(body) else {
-        return false;
-    };
-    !body.iter().any(|word| ITEM_WORDS.contains(&word.as_str()))
-        && !body.windows(3).any(|window| {
-            window[1] == "!"
-                && matches!(window[2].as_str(), "(" | "[" | "{")
-                && window[0]
-                    .chars()
-                    .all(|character| character.is_alphanumeric() || character == '_')
-        })
-}
-
-/// Whether the written type `written` is a primitive scalar that the
-/// text of the file does not declare as anything else.
+/// Whether the body of `function` declares nothing but `let` variables.
 ///
-/// Refused when the file has `type u32`, `struct u32` or the like, a
-/// generic parameter of that name, an import that names it
-/// (`use X as u32`, `use X::u32`), or a glob import, which could bring
-/// such a name in unseen. Text that cannot be split into tokens is
-/// refused.
-#[must_use]
-pub fn is_plain_scalar_type(written: &str, file: &str) -> bool {
-    let (Some(written), Some(file)) = (words(written), words(file)) else {
+/// Read from the parsed tree, not from text: every node under the
+/// function's block is inspected, and the body is refused when one is an
+/// import, a macro call (which could expand to anything), a nested
+/// function, a type or module, a `const` or `static`, any other item or
+/// declaration the frontend keeps under its grammar name, or a parse
+/// error. Each of those can bind a name without declaring a variable, so
+/// the compiler's variable list would not show it.
+pub(super) fn body_declares_only_variables(
+    cpg: &CodePropertyGraph,
+    source: &str,
+    function: NodeId,
+) -> bool {
+    let Some(&body) = cpg.ast_children(function).iter().find(|&&child| {
+        cpg.node(child)
+            .is_some_and(|found| matches!(found.kind, CpgNodeKind::Block { .. }))
+    }) else {
         return false;
     };
-    let name = match written.as_slice() {
-        [name] => name.as_str(),
-        [open, close] if open == "(" && close == ")" => "()",
-        _ => return false,
-    };
-    if !SCALAR_TYPES.contains(&name) {
-        return false;
-    }
-    if name == "()" {
-        return true;
-    }
-    let declared_as_type = file
-        .windows(2)
-        .any(|pair| pair[1] == name && TYPE_DECLARING_WORDS.contains(&pair[0].as_str()));
-    if declared_as_type {
-        return false;
-    }
-    // An import (`use`, `extern crate`) that names the scalar, or a glob
-    // import, may bind it. A cast (`user as u32`) is not one.
-    let mut in_import = false;
-    for word in &file {
-        match word.as_str() {
-            "use" | "extern" => in_import = true,
-            ";" => in_import = false,
-            "*" if in_import => return false,
-            found if in_import && found == name => return false,
-            _ => {}
-        }
-    }
-    // A generic parameter list follows `impl` directly, or the name
-    // after `fn`, `struct` and the like. Refuse if the scalar's name is
-    // declared in one.
-    for (index, word) in file.iter().enumerate() {
-        if word != "<" {
-            continue;
-        }
-        let declares = index >= 1 && file[index - 1] == "impl"
-            || index >= 2 && GENERIC_DECLARING_WORDS.contains(&file[index - 2].as_str());
-        if !declares {
-            continue;
-        }
-        let mut depth = 0_usize;
-        for (offset, inner) in file[index..].iter().enumerate() {
-            match inner.as_str() {
-                "<" => depth += 1,
-                ">" => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                found
-                    if found == name
-                        && depth == 1
-                        && matches!(file[index + offset - 1].as_str(), "<" | ",") =>
-                {
-                    return false;
-                }
-                _ => {}
+    cpg.ast_descendants(body).into_iter().all(|node| {
+        let Some(found) = cpg.node(node) else {
+            return false;
+        };
+        match &found.kind {
+            CpgNodeKind::Import { .. }
+            | CpgNodeKind::Macro { .. }
+            | CpgNodeKind::Function { .. }
+            | CpgNodeKind::Struct { .. }
+            | CpgNodeKind::Enum { .. }
+            | CpgNodeKind::Trait { .. }
+            | CpgNodeKind::Impl { .. }
+            | CpgNodeKind::Class { .. }
+            | CpgNodeKind::Module { .. }
+            | CpgNodeKind::Attribute { .. }
+            | CpgNodeKind::Error { .. } => false,
+            // `let x`, as opposed to `const X` and `static X`, which the
+            // frontend also records as variables.
+            CpgNodeKind::Variable { .. } => leading_name(text_of(cpg, source, node)) == "let",
+            // A type alias item starts with the word `type`.
+            CpgNodeKind::TypeAnnotation { .. } => {
+                leading_name(text_of(cpg, source, node)) != "type"
             }
+            CpgNodeKind::Unknown { kind } => {
+                !(kind.ends_with("_item")
+                    || kind.ends_with("_declaration")
+                    || kind.contains("macro"))
+            }
+            _ => true,
+        }
+    })
+}
+
+/// Whether the parameter node `parameter` is written `name: T` with `T`
+/// a primitive scalar that nothing in the file redeclares.
+///
+/// Read from the parsed tree. The parameter must have exactly one child
+/// besides its name, and the grammar must have recognised it as a
+/// primitive type, which rules out `mut`, a reference, a pointer and any
+/// named type. The file must then hold no parse error, no module, no
+/// type, alias or generic parameter of that name, no import or `extern
+/// crate` that mentions the name or is a glob, and no macro call outside
+/// a function body, which could declare one unseen.
+pub(super) fn is_plain_scalar_parameter(
+    cpg: &CodePropertyGraph,
+    source: &str,
+    parameter: NodeId,
+) -> bool {
+    let mut written = None;
+    for &child in cpg.ast_children(parameter) {
+        match cpg.node(child).map(|found| &found.kind) {
+            Some(CpgNodeKind::Identifier { .. } | CpgNodeKind::Comment { .. }) => {}
+            Some(CpgNodeKind::Unknown { kind })
+                if &**kind == "primitive_type" && written.is_none() =>
+            {
+                written = Some(text_of(cpg, source, child));
+            }
+            _ => return false,
         }
     }
-    true
+    let Some(scalar) = written.filter(|written| SCALAR_TYPES.contains(written)) else {
+        return false;
+    };
+    cpg.nodes().all(|found| {
+        let text = || text_of(cpg, source, found.id);
+        match &found.kind {
+            CpgNodeKind::Error { .. } | CpgNodeKind::Module { .. } => false,
+            CpgNodeKind::Struct { name }
+            | CpgNodeKind::Enum { name }
+            | CpgNodeKind::Trait { name }
+            | CpgNodeKind::Class { name, .. } => plain_name(name) != scalar,
+            CpgNodeKind::TypeAnnotation { type_info } => {
+                !(leading_name(text()) == "type" && plain_name(&type_info.name) == scalar)
+            }
+            CpgNodeKind::Import { .. } => {
+                !names_word(text(), scalar)
+                    && !cpg.ast_descendants(found.id).into_iter().any(|inner| {
+                        cpg.node(inner).is_some_and(|inner| {
+                            matches!(&inner.kind, CpgNodeKind::Unknown { kind } if &**kind == "use_wildcard")
+                        })
+                    })
+            }
+            CpgNodeKind::Macro { .. } => cpg.ast_ancestors(found.id).into_iter().any(|ancestor| {
+                cpg.node(ancestor)
+                    .is_some_and(|outer| matches!(outer.kind, CpgNodeKind::Function { .. }))
+            }),
+            CpgNodeKind::Unknown { kind } => match &**kind {
+                "type_parameter" | "const_parameter" | "constrained_type_parameter"
+                | "optional_type_parameter" => leading_name(text()) != scalar,
+                "extern_crate_declaration" => !names_word(text(), scalar),
+                other if other.ends_with("_item") => !cpg.ast_children(found.id).iter().any(|&child| {
+                    matches!(
+                        cpg.node(child).map(|inner| &inner.kind),
+                        Some(CpgNodeKind::Identifier { name, .. }) if plain_name(name) == scalar
+                    )
+                }),
+                _ => true,
+            },
+            _ => true,
+        }
+    })
 }
 
 /// A name without the raw-identifier prefix, so `r#user` and `user` are
@@ -515,10 +434,7 @@ fn is_immutable_parameter(
     let Some(parameter_node) = cpg.node(parameter) else {
         return false;
     };
-    let (parameter_start, parameter_end) = (
-        parameter_node.range.start as usize,
-        parameter_node.range.end as usize,
-    );
+    let parameter_start = parameter_node.range.start as usize;
     let Some(function) = cpg.ast_ancestors(node).into_iter().find_map(|ancestor| {
         cpg.node(ancestor)
             .filter(|found| matches!(found.kind, CpgNodeKind::Function { .. }))
@@ -539,23 +455,14 @@ fn is_immutable_parameter(
     let Some(declaration) = first else {
         return false;
     };
-    // What is written after the name: `: u32`, `: &mut Session`, ...
-    let plain_scalar_type = source
-        .get(declaration.declaration_end..parameter_end)
-        .and_then(|after_name| after_name.trim_start().strip_prefix(':'))
-        .is_some_and(|written| is_plain_scalar_type(written, source));
-    let only_variables = source
-        .get(function_start..function_end)
-        .and_then(|function_text| function_text.split_once('{'))
-        .is_some_and(|(_, body)| body_declares_only_variables(body));
     parameter_is_proved(ParameterEvidence {
         graph_traces_it_to_one_parameter: true,
         unrecorded_candidates: facts.resolution_excluded(),
         variables_of_that_name,
         declared_at_the_parameter_start: declaration.declaration_start == parameter_start,
         copy: declaration.copy,
-        plain_scalar_type,
-        body_declares_only_variables: only_variables,
+        plain_scalar_type: is_plain_scalar_parameter(cpg, source, parameter),
+        body_declares_only_variables: body_declares_only_variables(cpg, source, function.id),
     })
 }
 

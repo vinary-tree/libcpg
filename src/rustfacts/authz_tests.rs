@@ -226,72 +226,6 @@ proptest! {
     }
 }
 
-#[test]
-fn a_body_with_an_item_an_import_or_a_macro_call_declares_more_than_variables() {
-    for body in [
-        "if self.policy.authorize(user) { db.delete(id); } }",
-        "let a = !(b != c);",
-        "let note = \"const use fn\"; // static user\n let b = 'c'; /* use x; /* fn */ */",
-        "let text = r#\"macro!(\"#;",
-    ] {
-        assert!(body_declares_only_variables(body), "{body}");
-    }
-    for body in [
-        "const user: u32 = 9; if p.authorize(user) { }",
-        "if p.authorize(user) { } const user: u32 = 9;",
-        "use other::GUEST as user;",
-        "static user: u32 = 9;",
-        "fn user() { }",
-        "println!(\"x\");",
-        "vec![1]",
-        "vec /* gap */ ! /* gap */ [1]",
-        "r#const user: u32 = 9;",
-        "macro_rules! m { () => { } }",
-        "let text = \"unterminated;",
-        "/* unterminated",
-    ] {
-        assert!(!body_declares_only_variables(body), "{body}");
-    }
-}
-
-#[test]
-fn only_an_undeclared_primitive_scalar_is_a_plain_scalar_type() {
-    let file = "pub fn first(user: u32, rows: Vec<u32>) -> u32 { user as u32 }\n\
-                // type u32 = Handle;\n\
-                const NOTE: &str = \"struct u32;\";\n\
-                use std::fmt::Debug;";
-    assert!(is_plain_scalar_type("u32", file));
-    assert!(is_plain_scalar_type(" bool ", file));
-    assert!(is_plain_scalar_type("()", file));
-    for written in [
-        "Handle",
-        "&u32",
-        "&mut u32",
-        "*const u32",
-        "Wrapper<u32>",
-        "r#u32x",
-    ] {
-        assert!(!is_plain_scalar_type(written, file), "{written}");
-    }
-    for file in [
-        "type u32 = &'static Cell<i32>;",
-        "type /* gap */ u32 = Handle;",
-        "type r#u32 = Handle;",
-        "struct u32;",
-        "use other::Handle as u32;",
-        "use other::u32;",
-        "use other::{a, u32};",
-        "use other::*;",
-        "extern crate other as u32;",
-        "fn first<u32: Copy>(user: u32) { }",
-        "fn first<F: Fn(u8) -> u8, u32>(user: u32) { }",
-        "impl<T, u32> Service<T, u32> { }",
-        "const NOTE: &str = \"unterminated;",
-    ] {
-        assert!(!is_plain_scalar_type("u32", file), "{file}");
-    }
-}
-
 #[cfg(feature = "lang-rust")]
 mod with_parser {
     use super::super::join_tests::with_parser::graph;
@@ -459,5 +393,101 @@ mod with_parser {
             refine_authz_with_resolutions(&cpg, before, &resolutions, &other).err(),
             Some(JoinRefusal::SourceMismatch)
         );
+    }
+
+    /// The first function and its first parameter in `source`.
+    fn function_and_parameter(cpg: &CodePropertyGraph) -> (NodeId, NodeId) {
+        use crate::graph::CpgNodeKind;
+        let function = cpg
+            .nodes()
+            .find(|node| matches!(node.kind, CpgNodeKind::Function { .. }))
+            .expect("a function")
+            .id;
+        let parameter = cpg
+            .ast_descendants(function)
+            .into_iter()
+            .find(|&node| {
+                cpg.node(node)
+                    .is_some_and(|found| matches!(found.kind, CpgNodeKind::Parameter { .. }))
+            })
+            .expect("a parameter");
+        (function, parameter)
+    }
+
+    #[test]
+    fn a_body_with_an_item_an_import_or_a_macro_call_declares_more_than_variables() {
+        use super::super::authz::body_declares_only_variables;
+        let declares_only_variables = |body: &str| {
+            let source = format!("pub fn check(user: u32) -> bool {{ {body} }}\n");
+            let cpg = graph(&source);
+            let (function, _) = function_and_parameter(&cpg);
+            body_declares_only_variables(&cpg, &source, function)
+        };
+        for body in [
+            "user == 0",
+            "let a = !(user != 1); a",
+            "let note = \"const use fn\"; // static user\n let b = 'c'; /* use x; */ let c = '\\\\'; user == 0",
+            "let text = r#\"macro!(\"#; { let inner = user; inner == 0 }",
+        ] {
+            assert!(declares_only_variables(body), "{body}");
+        }
+        for body in [
+            "const user: u32 = 9; user == 0",
+            "let found = user == 0; const user: u32 = 9; found",
+            "use other::GUEST as user; user == 0",
+            "static user: u32 = 9; user == 0",
+            "fn user() -> u32 { 9 } user() == 0",
+            "println!(\"x\"); user == 0",
+            "vec![1].len() == 0",
+            "vec /* gap */ ! /* gap */ [1].len() == 0",
+            "type Alias = u32; user == 0",
+            "struct Inner; user == 0",
+            "let quote = '\\\\'; const user: u32 = 9; user == 0",
+            "let quote = b'\\''; use other::GUEST as user; user == 0",
+        ] {
+            assert!(!declares_only_variables(body), "{body}");
+        }
+    }
+
+    #[test]
+    fn only_an_undeclared_primitive_scalar_is_a_plain_scalar_parameter() {
+        use super::super::authz::is_plain_scalar_parameter;
+        let is_plain = |source: &str| {
+            let cpg = graph(source);
+            let (_, parameter) = function_and_parameter(&cpg);
+            is_plain_scalar_parameter(&cpg, source, parameter)
+        };
+        for source in [
+            "pub fn check(user: u32) -> u32 { user as u32 }\n// type u32 = Handle;\nconst NOTE: &str = \"struct u32;\";\nuse std::fmt::Debug;\npub struct Rows { rows: Vec<u32> }\n",
+            "pub fn check(flag: bool) {}\n",
+            "pub fn check(user: u32) { let text = vec![1]; }\n",
+        ] {
+            assert!(is_plain(source), "{source}");
+        }
+        for source in [
+            "pub fn check(user: Handle) {}\n",
+            "pub fn check(user: &u32) {}\n",
+            "pub fn check(user: &mut u32) {}\n",
+            "pub fn check(user: *const u32) {}\n",
+            "pub fn check(mut user: u32) {}\n",
+            "pub fn check(user: Wrapper<u32>) {}\n",
+            "pub fn check(user: u32) {}\ntype u32 = &'static Cell<i32>;\n",
+            "pub fn check(user: u32) {}\ntype /* gap */ u32 = Handle;\n",
+            "pub fn check(user: u32) {}\nstruct u32;\n",
+            "pub fn check(user: u32) {}\nenum u32 { A }\n",
+            "pub fn check(user: u32) {}\nunion u32 { a: u8 }\n",
+            "pub fn check(user: u32) {}\nuse other::Handle as u32;\n",
+            "pub fn check(user: u32) {}\nuse other::u32;\n",
+            "pub fn check(user: u32) {}\nuse other::{a, u32};\n",
+            "pub fn check(user: u32) {}\nuse other::*;\n",
+            "pub fn check(user: u32) {}\nextern crate other as u32;\n",
+            "pub fn check<u32: Copy>(user: u32) {}\n",
+            "pub fn check<F: Fn(u8) -> u8, u32>(user: u32) {}\n",
+            "pub fn check(user: u32) {}\nimpl<T, u32> Service<T, u32> {}\n",
+            "pub fn check(user: u32) {}\nthread_local! { static T: u8 = 1; }\n",
+            "pub fn check(user: u32) {}\nconst QUOTE: char = '\\\\'; type u32 = Handle;\n",
+        ] {
+            assert!(!is_plain(source), "{source}");
+        }
     }
 }

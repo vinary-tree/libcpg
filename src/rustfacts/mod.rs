@@ -50,8 +50,7 @@ mod uses;
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
 pub use authz::{
-    body_declares_only_variables, every_expected_guard_is_covered, guard_shape,
-    guard_shape_is_covered, is_plain_scalar_type, parameter_is_proved,
+    every_expected_guard_is_covered, guard_shape, guard_shape_is_covered, parameter_is_proved,
     refine_authz_with_resolutions, split_authz_findings, split_by_resolved_guards, GuardToken,
     ParameterEvidence, RefinedAuthzAnalysis,
 };
