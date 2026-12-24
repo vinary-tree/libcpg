@@ -242,16 +242,16 @@ fn prepare_one(path: PathBuf) -> Result<[u8; 32], Box<dyn std::error::Error>> {
 ## Place-use profile
 
 `--publish-use SOURCE.rs PRIVATE_OUTPUT_DIR` publishes `<unit>.use.complete`:
-the site rows plus one row for every use of a place through a field or
-dereference path and for every source-level borrow (shared, mutable,
-two-phase mutable). The row layout is in
+the site rows plus one row for every use of a place through a path (fields,
+enum variants, indexing, slice patterns, dereferences) and for every
+source-level borrow (shared, mutable, two-phase mutable). The row layout is in
 [`../wire/docs/use-v1.md`](../wire/docs/use-v1.md).
 
 The scanner looks at each Built-MIR assignment whose right side is a Copy or
 Move of a projected place, a borrow, or a raw pointer creation. Each such
 candidate is counted as visited and then as emitted or excluded, per body.
-Excluded and still counted: indexing, slicing and enum-variant steps, paths
-longer than eight steps, raw pointers, compiler-made borrows, closure
+Excluded and still counted: opaque-type and binder casts, paths longer than
+eight steps, raw pointers, compiler-made borrows, closure
 captures, and anything whose span is not written in the admitted source
 file. A Copy or Move of a whole local is not a candidate here; the site
 profile owns it.

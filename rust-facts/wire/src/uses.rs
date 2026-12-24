@@ -42,10 +42,31 @@ pub const ACCESS_TWO_PHASE_MUT_BORROW: u8 = 5;
 
 /// Largest field index a path step can name; larger values are reserved.
 pub const PATH_FIELD_LIMIT: u32 = 0x8000_0000;
+/// Path step: enum variant `v`, encoded as `PATH_DOWNCAST_BASE + v`.
+pub const PATH_DOWNCAST_BASE: u32 = 0x8000_0000;
+/// One past the largest encoded enum-variant step.
+pub const PATH_DOWNCAST_LIMIT: u32 = 0xC000_0000;
+/// Path step: a subslice (`[a..b]` pattern).
+pub const PATH_SUBSLICE: u32 = 0xFFFF_FFFB;
+/// Path step: an element at a constant offset (slice pattern).
+pub const PATH_CONSTANT_INDEX: u32 = 0xFFFF_FFFC;
+/// Path step: an element at a run-time index (`a[i]`).
+pub const PATH_INDEX: u32 = 0xFFFF_FFFD;
 /// Path step: dereference.
 pub const PATH_DEREF: u32 = 0xFFFF_FFFE;
 /// Filler for path slots at or past the path length.
 pub const PATH_UNUSED: u32 = 0xFFFF_FFFF;
+
+/// Whether `step` is a registered path step: a field index, an enum
+/// variant, an index, a constant index, a subslice or a dereference.
+#[must_use]
+pub const fn is_path_step(step: u32) -> bool {
+    step < PATH_DOWNCAST_LIMIT
+        || matches!(
+            step,
+            PATH_SUBSLICE | PATH_CONSTANT_INDEX | PATH_INDEX | PATH_DEREF
+        )
+}
 
 /// One use of a place through a path, or one borrow of a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,8 +91,8 @@ pub struct PlaceUse {
     pub access: u8,
     /// Number of path steps, at most [`MAX_PATH`].
     pub path_len: u8,
-    /// Path steps: a field index below [`PATH_FIELD_LIMIT`] or
-    /// [`PATH_DEREF`]; unused slots hold [`PATH_UNUSED`].
+    /// Path steps accepted by [`is_path_step`]; unused slots hold
+    /// [`PATH_UNUSED`].
     pub path: [u32; MAX_PATH],
 }
 
@@ -148,7 +169,7 @@ pub fn validate_row(row: &PlaceUse, bodies: usize, source_bytes: u64) -> Result<
         && (path_len >= 1 || !matches!(row.access, ACCESS_COPY | ACCESS_MOVE))
         && row.path.iter().enumerate().all(|(slot, &step)| {
             if slot < path_len {
-                step < PATH_FIELD_LIMIT || step == PATH_DEREF
+                is_path_step(step)
             } else {
                 step == PATH_UNUSED
             }

@@ -202,8 +202,11 @@ describe matter to ownership reasoning:
 The driver's third profile, `--publish-use`, records both as **place-use
 facts**: the byte range of the expression, the **access** (Copy, Move,
 shared borrow, mutable borrow, or the **two-phase mutable borrow** of a
-`&mut self` receiver), and the **path** from the local to the place (field
-indices and dereferences).
+`&mut self` receiver), and the **path** from the local to the place. A path
+step is a field, a dereference, an enum variant (`Some` in a `Some(x)`
+pattern), an element at a run-time index (`values[i]`), an element at a
+constant offset or a subslice (slice patterns). Index offsets and subslice
+bounds are not recorded, so only field steps are ever treated as disjoint.
 
 | Step | Function | Result |
 |---|---|---|
@@ -212,7 +215,8 @@ indices and dereferences).
 | Refine | `borrow_check_with_all_facts`, `place_capability_graph_with_all_facts` | the syntactic result with a move removed where the compiler copied a whole local or a field |
 
 A place-use file extends a site file, so `ingest_published` reads the
-whole-local rows from the same file.
+whole-local rows from the same file, given limits that admit its extra
+frames (`UseWireLimits::base`).
 
 ### What is paired with what
 

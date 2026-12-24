@@ -8,7 +8,8 @@
 
 use libcpg_rust_fact_wire::uses::{
     ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW, ACCESS_TWO_PHASE_MUT_BORROW,
-    MAX_PATH, PATH_DEREF, PATH_FIELD_LIMIT, PATH_UNUSED, PlaceUse, UseLedger,
+    MAX_PATH, PATH_CONSTANT_INDEX, PATH_DEREF, PATH_DOWNCAST_BASE, PATH_DOWNCAST_LIMIT,
+    PATH_FIELD_LIMIT, PATH_INDEX, PATH_SUBSLICE, PATH_UNUSED, PlaceUse, UseLedger,
 };
 
 /// What a candidate statement does with its place.
@@ -36,7 +37,15 @@ pub enum PathStep {
     Field(u32),
     /// A dereference.
     Deref,
-    /// Indexing, slicing, an enum variant, or any other step.
+    /// An enum variant, by index.
+    Downcast(u32),
+    /// An element at a run-time index.
+    Index,
+    /// An element at a constant offset.
+    ConstantIndex,
+    /// A subslice.
+    Subslice,
+    /// Any other step (an opaque-type or binder cast).
     Other,
 }
 
@@ -88,7 +97,8 @@ pub const fn classify_place_use(predicate: PlaceUsePredicate) -> Option<u8> {
 pub fn wire_path(steps: &[PathStep]) -> (bool, Option<[u32; MAX_PATH]>) {
     let supported = steps.iter().all(|step| match step {
         PathStep::Field(index) => *index < PATH_FIELD_LIMIT,
-        PathStep::Deref => true,
+        PathStep::Downcast(variant) => *variant < PATH_DOWNCAST_LIMIT - PATH_DOWNCAST_BASE,
+        PathStep::Deref | PathStep::Index | PathStep::ConstantIndex | PathStep::Subslice => true,
         PathStep::Other => false,
     });
     if !supported || steps.len() > MAX_PATH {
@@ -98,6 +108,10 @@ pub fn wire_path(steps: &[PathStep]) -> (bool, Option<[u32; MAX_PATH]>) {
     for (slot, step) in path.iter_mut().zip(steps) {
         *slot = match step {
             PathStep::Field(index) => *index,
+            PathStep::Downcast(variant) => PATH_DOWNCAST_BASE + *variant,
+            PathStep::Index => PATH_INDEX,
+            PathStep::ConstantIndex => PATH_CONSTANT_INDEX,
+            PathStep::Subslice => PATH_SUBSLICE,
             PathStep::Deref | PathStep::Other => PATH_DEREF,
         };
     }

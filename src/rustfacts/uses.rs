@@ -19,7 +19,8 @@ use std::sync::Arc;
 use libcpg_rust_fact_wire::receipt;
 use libcpg_rust_fact_wire::uses::{
     self as wire, PlaceUse, ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW,
-    ACCESS_TWO_PHASE_MUT_BORROW, MAX_PATH, PATH_DEREF, PATH_FIELD_LIMIT, PATH_UNUSED,
+    ACCESS_TWO_PHASE_MUT_BORROW, MAX_PATH, PATH_CONSTANT_INDEX, PATH_DEREF, PATH_DOWNCAST_BASE,
+    PATH_DOWNCAST_LIMIT, PATH_FIELD_LIMIT, PATH_INDEX, PATH_SUBSLICE, PATH_UNUSED,
 };
 use libcpg_rust_fact_wire::TrustedSource;
 
@@ -70,6 +71,15 @@ pub enum PathStep {
     Field(u32),
     /// A dereference.
     Deref,
+    /// An enum variant, by index (`Some` in `Some(x)`).
+    Variant(u32),
+    /// An element at a run-time index (`values[i]`). The index is not
+    /// recorded, so two such steps may name the same element.
+    Index,
+    /// An element at a constant offset (`[first, ..]`); offset not recorded.
+    ConstantIndex,
+    /// A subslice (`[_, rest @ ..]`); bounds not recorded.
+    Subslice,
 }
 
 /// One compiler-observed use of a place through a path, or borrow of a place.
@@ -156,7 +166,13 @@ pub fn admit_place_use(row: &PlaceUse, source_bytes: usize, bodies: usize) -> Op
     for &step in &row.path[..path_len] {
         path.push(match step {
             PATH_DEREF => PathStep::Deref,
+            PATH_INDEX => PathStep::Index,
+            PATH_CONSTANT_INDEX => PathStep::ConstantIndex,
+            PATH_SUBSLICE => PathStep::Subslice,
             field if field < PATH_FIELD_LIMIT => PathStep::Field(field),
+            variant if variant < PATH_DOWNCAST_LIMIT => {
+                PathStep::Variant(variant - PATH_DOWNCAST_BASE)
+            }
             _ => return None,
         });
     }
@@ -391,8 +407,9 @@ pub fn transfer_matches_expression(fact: &PlaceUseFact, operation_text: &[u8]) -
 /// the first position where they differ, both steps are fields.
 ///
 /// A path and any extension of it overlap (`pair` and `pair.left`), so they
-/// are not disjoint. Paths that differ at a dereference are not treated as
-/// disjoint.
+/// are not disjoint. Paths that differ at a dereference, an enum variant,
+/// an index or a subslice are not treated as disjoint: their offsets are
+/// not recorded, so they may name the same element.
 #[must_use]
 pub fn paths_are_disjoint(first: &[PathStep], second: &[PathStep]) -> bool {
     first

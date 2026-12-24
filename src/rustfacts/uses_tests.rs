@@ -16,6 +16,12 @@ fn arbitrary_row() -> impl Strategy<Value = PlaceUse> {
         Just(0_u32),
         Just(7),
         Just(PATH_FIELD_LIMIT),
+        Just(0xBFFF_FFFF_u32),
+        Just(0xC000_0000_u32),
+        Just(0xFFFF_FFFA_u32),
+        Just(0xFFFF_FFFB_u32),
+        Just(0xFFFF_FFFC_u32),
+        Just(0xFFFF_FFFD_u32),
         Just(PATH_DEREF),
         Just(PATH_UNUSED),
     ];
@@ -59,7 +65,7 @@ fn model_admits(row: &PlaceUse) -> bool {
     (0..8).all(|slot| {
         let step = row.path[slot];
         if slot < len {
-            step < 0x8000_0000 || step == 0xFFFF_FFFE
+            step < 0xC000_0000 || (0xFFFF_FFFB..=0xFFFF_FFFE).contains(&step)
         } else {
             step == 0xFFFF_FFFF
         }
@@ -91,7 +97,14 @@ fn accesses() -> impl Strategy<Value = PlaceAccess> {
 
 fn paths() -> impl Strategy<Value = Vec<PathStep>> {
     prop::collection::vec(
-        prop_oneof![(0_u32..3).prop_map(PathStep::Field), Just(PathStep::Deref)],
+        prop_oneof![
+            (0_u32..3).prop_map(PathStep::Field),
+            Just(PathStep::Deref),
+            (0_u32..2).prop_map(PathStep::Variant),
+            Just(PathStep::Index),
+            Just(PathStep::ConstantIndex),
+            Just(PathStep::Subslice),
+        ],
         0..4,
     )
 }
@@ -258,7 +271,12 @@ mod with_parser {
     /// Site facts for the same text. A place-use file extends a site file,
     /// so the site reader accepts it and returns its whole-local rows.
     fn site_join(cpg: &CodePropertyGraph) -> SiteJoin {
-        let sites = ingest_published(FILE, SOURCE.as_bytes(), LABEL, &fixture_policy())
+        // The site reader must be given limits that admit the extra frames.
+        let site_policy = IngestPolicy {
+            expected_worker_sha256: fixture_policy().expected_worker_sha256,
+            limits: UseWireLimits::local_test().base,
+        };
+        let sites = ingest_published(FILE, SOURCE.as_bytes(), LABEL, &site_policy)
             .expect("a place-use file is also a valid site file");
         join_sites(cpg, &sites).expect("site facts describe the graph's source")
     }
@@ -318,16 +336,35 @@ mod with_parser {
             receivers,
             [
                 ("first", PlaceAccess::SharedBorrow),
+                ("first", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::TwoPhaseMutBorrow),
                 ("last", PlaceAccess::SharedBorrow),
+                ("name", PlaceAccess::SharedBorrow),
+                ("rest", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
             ]
         );
-        // The rest are compiler temporaries and reborrows through a reference.
-        assert_eq!(join.compiler_only().len(), 5);
+        // The rest are compiler temporaries, reborrows through a reference,
+        // and uses through a variant, an index or a slice pattern, which
+        // have no syntactic move to pair with.
+        assert_eq!(join.compiler_only().len(), 11);
+        for step in [
+            PathStep::Variant(0),
+            PathStep::Variant(1),
+            PathStep::Index,
+            PathStep::ConstantIndex,
+            PathStep::Subslice,
+        ] {
+            assert!(
+                join.compiler_only()
+                    .iter()
+                    .any(|&fact| facts.uses()[fact].path.contains(&step)),
+                "{step:?} is ingested"
+            );
+        }
         assert_eq!(
             join.matched().len() + join.implicit_borrows().len() + join.compiler_only().len(),
             facts.uses().len()
@@ -408,9 +445,12 @@ mod with_parser {
             modes,
             [
                 ("first.len()", PlaceAccess::SharedBorrow),
+                ("first.len()", PlaceAccess::SharedBorrow),
                 ("items.len()", PlaceAccess::SharedBorrow),
                 ("items.push(1)", PlaceAccess::TwoPhaseMutBorrow),
                 ("last.len()", PlaceAccess::SharedBorrow),
+                ("name.len()", PlaceAccess::SharedBorrow),
+                ("rest.len()", PlaceAccess::SharedBorrow),
                 ("text.len()", PlaceAccess::SharedBorrow),
                 ("text.len()", PlaceAccess::SharedBorrow),
                 ("text.len()", PlaceAccess::SharedBorrow),

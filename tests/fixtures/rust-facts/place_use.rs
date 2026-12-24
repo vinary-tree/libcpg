@@ -40,3 +40,25 @@ pub fn two_field_moves(names: Names) -> usize {
     let last = names.last;
     first.len() + last.len()
 }
+
+pub enum Shape {
+    Square(u32),
+    Named(String),
+}
+
+pub fn variant_field(shape: Shape) -> usize {
+    match shape {
+        Shape::Square(side) => side as usize,
+        Shape::Named(name) => name.len(),
+    }
+}
+
+pub fn indexed(values: [u32; 3], position: usize) -> u32 {
+    let chosen = values[position];
+    chosen
+}
+
+pub fn slice_pattern(values: [String; 3]) -> usize {
+    let [first, rest @ ..] = values;
+    first.len() + rest.len()
+}

@@ -124,7 +124,14 @@ fn bytes_of(artifact: &UseArtifact) -> Result<Vec<u8>, Error> {
 }
 
 fn step() -> impl Strategy<Value = u32> {
-    prop_oneof![0_u32..6, Just(PATH_DEREF)]
+    prop_oneof![
+        0_u32..6,
+        (0_u32..3).prop_map(|variant| 0x8000_0000 + variant),
+        Just(0xFFFF_FFFB_u32),
+        Just(0xFFFF_FFFC_u32),
+        Just(0xFFFF_FFFD_u32),
+        Just(PATH_DEREF)
+    ]
 }
 
 /// Valid rows with distinct keys.
@@ -176,6 +183,12 @@ fn arbitrary_row() -> impl Strategy<Value = PlaceUse> {
         Just(5),
         Just(PATH_FIELD_LIMIT - 1),
         Just(PATH_FIELD_LIMIT),
+        Just(0xBFFF_FFFF_u32),
+        Just(0xC000_0000_u32),
+        Just(0xFFFF_FFFA_u32),
+        Just(0xFFFF_FFFB_u32),
+        Just(0xFFFF_FFFC_u32),
+        Just(0xFFFF_FFFD_u32),
         Just(PATH_DEREF),
         Just(PATH_UNUSED),
     ];
@@ -232,7 +245,7 @@ fn model_valid(row: &PlaceUse, bodies: u32, source_bytes: u64) -> bool {
     for slot in 0..8 {
         let step = row.path[slot];
         let used = slot < usize::from(row.path_len);
-        let is_step = step < 0x8000_0000 || step == 0xFFFF_FFFE;
+        let is_step = step < 0xC000_0000 || (0xFFFF_FFFB..=0xFFFF_FFFE).contains(&step);
         if (used && !is_step) || (!used && step != 0xFFFF_FFFF) {
             return false;
         }

@@ -5,8 +5,10 @@ Import ListNotations.
     borrow of a place (`&x`). They travel as extra frames of a minor-1 file.
     This model states when a set of rows is accepted.
 
-    A path step is a field index below [field_limit] or the code [deref];
-    the eight path slots of the byte layout are padded with [unused].
+    A path step is a field index below [field_limit], an enum variant
+    encoded from [field_limit] up to [downcast_limit], or one of the codes
+    [subslice], [constant_index], [index] and [deref]; the eight path slots
+    of the byte layout are padded with [unused].
 
     PROPERTY W0 prop_w0_decoding_returns_exactly_the_encoded_rows ANCHOR decode
     PROPERTY W1 prop_w1_a_row_is_accepted_exactly_when_it_is_valid ANCHOR validate_row
@@ -16,6 +18,10 @@ Import ListNotations.
     PROPERTY W5 prop_w5_a_file_without_use_frames_is_not_a_use_file ANCHOR decode *)
 
 Definition field_limit : nat := 2147483648.
+Definition downcast_limit : nat := 3221225472.
+Definition subslice : nat := 4294967291.
+Definition constant_index : nat := 4294967292.
+Definition index : nat := 4294967293.
 Definition deref : nat := 4294967294.
 Definition unused : nat := 4294967295.
 Definition max_path : nat := 8.
@@ -32,7 +38,8 @@ Record Row := {
 }.
 
 Definition is_step (step : nat) : bool :=
-  (step <? field_limit) || (step =? deref).
+  (step <? downcast_limit) || (step =? subslice) || (step =? constant_index)
+  || (step =? index) || (step =? deref).
 
 Definition is_transfer (code : nat) : bool := (code =? 1) || (code =? 2).
 

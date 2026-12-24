@@ -76,6 +76,11 @@ fn steps() -> impl Strategy<Value = Vec<PathStep>> {
             (0_u32..4).prop_map(PathStep::Field),
             Just(PathStep::Field(0x8000_0000)),
             Just(PathStep::Deref),
+            (0_u32..3).prop_map(PathStep::Downcast),
+            Just(PathStep::Downcast(0x4000_0000)),
+            Just(PathStep::Index),
+            Just(PathStep::ConstantIndex),
+            Just(PathStep::Subslice),
             Just(PathStep::Other),
         ],
         0..11,
@@ -109,7 +114,8 @@ proptest! {
         let (supported, wire) = wire_path(&path);
         let independent = path.iter().all(|step| match step {
             PathStep::Field(index) => *index < 0x8000_0000,
-            PathStep::Deref => true,
+            PathStep::Downcast(variant) => *variant < 0x4000_0000,
+            PathStep::Deref | PathStep::Index | PathStep::ConstantIndex | PathStep::Subslice => true,
             PathStep::Other => false,
         });
         prop_assert_eq!(supported, independent);
@@ -123,6 +129,10 @@ proptest! {
                 let expected = match path.get(slot) {
                     Some(PathStep::Field(index)) => *index,
                     Some(PathStep::Deref) => 0xFFFF_FFFE,
+                    Some(PathStep::Downcast(variant)) => 0x8000_0000 + *variant,
+                    Some(PathStep::Index) => 0xFFFF_FFFD,
+                    Some(PathStep::ConstantIndex) => 0xFFFF_FFFC,
+                    Some(PathStep::Subslice) => 0xFFFF_FFFB,
                     Some(PathStep::Other) => unreachable!("an unsupported step has no wire path"),
                     None => 0xFFFF_FFFF,
                 };
@@ -255,6 +265,18 @@ fn pinned_compiler_reports_field_uses_and_borrows() {
         row("receiver", "text", 3, &[]),
         row("receiver", "items", 3, &[]),
         row("receiver", "text.len() + items.len()", 2, &[0]),
+        // Pattern bindings read a field of an enum variant.
+        row("variant_field", "side", 1, &[0x8000_0000, 0]),
+        row("variant_field", "name", 2, &[0x8000_0001, 0]),
+        row("variant_field", "name", 3, &[]),
+        // `values[position]` copies an element at a run-time index.
+        row("indexed", "values[position]", 1, &[0xFFFF_FFFD]),
+        // `[first, rest @ ..]` moves an element and a subslice.
+        row("slice_pattern", "first", 2, &[0xFFFF_FFFC]),
+        row("slice_pattern", "rest", 2, &[0xFFFF_FFFB]),
+        row("slice_pattern", "first", 3, &[]),
+        row("slice_pattern", "rest", 3, &[]),
+        row("slice_pattern", "first.len() + rest.len()", 2, &[0]),
     ];
     expected.sort();
     assert_eq!(observed, expected);
@@ -271,7 +293,7 @@ fn pinned_compiler_reports_field_uses_and_borrows() {
             .iter()
             .map(|ledger| ledger.emitted)
             .sum::<u64>(),
-        14
+        23
     );
 }
 
@@ -294,7 +316,8 @@ fn place_use_file_extends_the_site_file_without_changing_it() {
         )
         .is_err()
     );
-    assert_eq!(extended.base.sites.len(), 2);
+    // The whole-local transfers of the fixture, as the site profile reports them.
+    assert_eq!(extended.base.sites.len(), 5);
     let plain = libcpg_rust_fact_wire::decode(
         &use_bytes,
         core::slice::from_ref(&trusted),

@@ -347,6 +347,10 @@ fn place_use_row<'tcx>(
         steps.push(match element {
             ProjectionElem::Field(field, _) => PathStep::Field(field.as_u32()),
             ProjectionElem::Deref => PathStep::Deref,
+            ProjectionElem::Downcast(_, variant) => PathStep::Downcast(variant.as_u32()),
+            ProjectionElem::Index(_) => PathStep::Index,
+            ProjectionElem::ConstantIndex { .. } => PathStep::ConstantIndex,
+            ProjectionElem::Subslice { .. } => PathStep::Subslice,
             _ => PathStep::Other,
         });
     }

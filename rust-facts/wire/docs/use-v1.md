@@ -16,7 +16,8 @@ This page defines how those facts are carried. The code is
 
 - **Place**: a storage location the compiler names, made of a local variable
   and a path. `pair.left` is the local `pair` followed by the path "field 0".
-- **Path step**: one element of a path: a field (by index) or a dereference.
+- **Path step**: one element of a path: a field (by index), an enum
+  variant, an index, a subslice or a dereference.
 - **Access**: what the statement does with the place: copy it, move out of
   it, or borrow it (shared, mutable, or two-phase mutable).
 - **Two-phase mutable borrow**: the borrow the compiler creates for a
@@ -64,9 +65,20 @@ All integers are little-endian.
 | 42 | 2 | reserved | 0 |
 | 44 | 8 × 4 | path | see below |
 
-A path slot before the path length holds a **field index** below
-`0x80000000` or the code `0xFFFFFFFE` for a **dereference**. Every slot at or
-after the path length holds `0xFFFFFFFF`.
+A path slot before the path length holds one **path step**:
+
+| Value | Step | Source example |
+|---|---|---|
+| below `0x80000000` | field, by index | `pair.left` |
+| `0x80000000 + v`, below `0xC0000000` | enum variant `v` | the `Some` in `match o { Some(x) => … }` |
+| `0xFFFFFFFB` | subslice | `[_, rest @ ..]` |
+| `0xFFFFFFFC` | element at a constant offset | `[first, ..]` |
+| `0xFFFFFFFD` | element at a run-time index | `values[i]` |
+| `0xFFFFFFFE` | dereference | `*view` |
+
+The offsets of the two index steps and of a subslice are not carried, so a
+reader must treat two such steps as possibly the same element. Every slot at
+or after the path length holds `0xFFFFFFFF`.
 
 Copy and Move rows always have a path: a transfer of a whole local belongs
 to the site profile. A borrow row may have an empty path (`&x`).
