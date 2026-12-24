@@ -15,8 +15,8 @@ mod place_use;
 mod publication;
 mod structural;
 pub use place_use::{
-    PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, classify_place_event,
-    classify_place_use, count_candidate, wire_path,
+    CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess,
+    classify_capture, classify_place_event, classify_place_use, count_candidate, wire_path,
 };
 pub use publication::{
     CancellationToken, PublicationObservation, PublicationOutcome, PublicationReason,
@@ -709,6 +709,29 @@ fn loaded_dso_matches(file_name: &str, expected: &str) -> Result<bool, DriverErr
     }
 }
 
+/// Serialises, in this crate's unit tests only, every section that owns
+/// child processes of the test process.
+///
+/// The worker supervisor in `publication` treats *every* child of its
+/// process as its own: it refuses to start while any exists, and its
+/// cleanup kills and reaps all of them. Production guarantees that by
+/// refusing to run in a process with more than one thread. The unit-test
+/// harness runs tests on parallel threads of one process, so without this
+/// lock one test's supervisor kills another test's worker, or the
+/// `rustc -vV` probe of [`check_compiler_identity`], and either side then
+/// fails depending on timing. Holding the lock restores the production
+/// precondition: one owner of the process's children at a time.
+///
+/// A panicking test poisons the lock; the guarded state is the unit type,
+/// so the poison carries no information and is discarded.
+#[cfg(test)]
+pub(crate) fn own_child_processes() -> std::sync::MutexGuard<'static, ()> {
+    static CHILD_PROCESS_OWNER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHILD_PROCESS_OWNER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn check_compiler_identity() -> Result<(), DriverError> {
     if rustc_interface::util::rustc_version_str() != Some("1.100.0-nightly (2e2b193f8 2026-09-02)")
     {
@@ -720,10 +743,15 @@ fn check_compiler_identity() -> Result<(), DriverError> {
     {
         return Err(DriverError::CompilerMismatch);
     }
+    // The probe is a child process until `output` has reaped it.
+    #[cfg(test)]
+    let children = own_child_processes();
     let output = Command::new(PINNED_RUSTC_PATH)
         .arg("-vV")
         .output()
         .map_err(|_| DriverError::CompilerMismatch)?;
+    #[cfg(test)]
+    drop(children);
     if !output.status.success() || output.stdout != PINNED_VERSION.as_bytes() {
         return Err(DriverError::CompilerMismatch);
     }

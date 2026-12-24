@@ -34,8 +34,8 @@ libcpg item, so the map cannot drift from the code silently.
 | `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
 | `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
 | `communication_deadlocks` | trait resolution, drop and storage | needs new families | a user method named `lock` is not a lock; a guard ends at its drop point |
-| `may_happen_in_parallel` | coroutine | needs a new family | suspension points come from compiler yield terminators |
-| `atomicity_candidates` | coroutine, drop and storage | needs new families | a guard held across a suspension point is reported |
+| `may_happen_in_parallel` | coroutine: suspension points | available (`rustfacts::join_suspensions`) | suspension points come from compiler yield terminators, attached to their await nodes |
+| `atomicity_candidates` | coroutine, drop and storage | available (`rustfacts::variables_in_scope_across_suspensions`) | a variable in scope across a suspension point is reported, with whether it needs dropping (a guard) |
 
 "Facts available" means libcpg ingests and joins the facts, and a caller can
 read them next to the analysis result, but the analysis itself does not yet
@@ -65,12 +65,17 @@ The driver today reports uses of locals and of field paths, source-level
 borrows, and the control skeleton. Borrow rows carry no lifetimes, so they
 remove no finding yet; they do say how each method call takes its receiver
 (`UseJoin::receiver_mode_at`). The same file gives each variable's storage
-and drop points (`join_variable_lifetimes`), before drop elaboration.
-Two groups of analyses wait on families that need new driver work:
+and drop points (`join_variable_lifetimes`), before drop elaboration, what
+each closure captures and how (`join_captures`), and where async bodies
+may suspend (`join_suspensions`).
+One group of analyses waits on a family that needs new driver work:
 
 - **Trait resolution** (resolved callee, `Copy`/`Drop` decisions): sharpens
   call resolution and everything built on it.
-- **Coroutine** (captures and suspension points): sharpens async reasoning.
 
-Borrow and region facts (loans and their extents) are a fourth family; their
-consumer is the conflicting-borrow half of `borrow_check`.
+Borrow and region facts (loans and their extents) are a further family;
+their consumer is the conflicting-borrow half of `borrow_check`. The same
+compiler phase also yields the exact set of variables a coroutine stores
+across each suspension; until then
+`variables_in_scope_across_suspensions` reports the variables in scope,
+which includes any whose value was moved out earlier.

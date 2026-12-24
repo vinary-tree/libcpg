@@ -21,7 +21,7 @@ To regenerate, build `rust-facts/driver-cli` on the pinned toolchain, copy
 `/var/tmp/libcpg-rf-receipt/fixture/control_flow.rs`.
 
 `place_use.use.complete` is the place-use fact file for `place_use.rs`,
-published with `--publish-use`; it holds place uses and storage and drop
-events. Its recorded label is
+published with `--publish-use`; it holds place uses, storage and drop
+events, closure captures and suspension points. Its recorded label is
 `/var/tmp/libcpg-rf-receipt/fixture/place_use.rs`. All three fact files were
 published by one driver executable, whose SHA-256 is `worker.sha256`.

@@ -15,7 +15,8 @@ Import ListNotations.
     PROPERTY U3 prop_u3_unsupported_or_long_path_never_emits ANCHOR wire_path
     PROPERTY U4 prop_u4_every_candidate_is_emitted_or_excluded ANCHOR count_candidate
     PROPERTY U5 prop_u5_emitted_count_equals_admitted_candidates ANCHOR count_candidate
-    PROPERTY U6 prop_u6_an_event_is_emitted_only_for_a_whole_source_variable ANCHOR classify_place_event *)
+    PROPERTY U6 prop_u6_an_event_is_emitted_only_for_a_whole_source_variable ANCHOR classify_place_event
+    PROPERTY U7 prop_u7_a_capture_is_emitted_only_with_a_mode_and_three_source_ranges ANCHOR classify_capture *)
 
 Record Candidate := {
   access : nat;
@@ -203,6 +204,32 @@ Proof.
   intro candidate. unfold event_admitted. rewrite !andb_true_iff. tauto.
 Qed.
 
+(** ** Captures
+
+    Each variable a closure or async body captures is a candidate. *)
+Record CaptureCandidate := {
+  mode_supported : bool;
+  use_bounded : bool;
+  binding_bounded : bool;
+  closure_bounded : bool
+}.
+
+Definition capture_admitted (candidate : CaptureCandidate) : bool :=
+  mode_supported candidate && use_bounded candidate
+  && binding_bounded candidate && closure_bounded candidate.
+
+(** U7: an emitted capture has a registered mode, and its use, its binding
+    and its closure are all ranges of the admitted source text. *)
+Theorem a_capture_is_emitted_only_with_a_mode_and_three_source_ranges :
+  forall candidate,
+  capture_admitted candidate = true <->
+  mode_supported candidate = true /\ use_bounded candidate = true /\
+  binding_bounded candidate = true /\ closure_bounded candidate = true.
+Proof.
+  intro candidate. unfold capture_admitted. rewrite !andb_true_iff. tauto.
+Qed.
+
+Print Assumptions a_capture_is_emitted_only_with_a_mode_and_three_source_ranges.
 Print Assumptions an_event_is_emitted_only_for_a_whole_source_variable.
 Print Assumptions classifier_equals_its_rule.
 Print Assumptions whole_local_transfer_is_never_a_place_use.

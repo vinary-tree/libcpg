@@ -1,9 +1,11 @@
 //! Property tests extracted from `formal/rocq/RustFactsEventWire.v` (E0 to
-//! E4), plus a golden frame.
+//! E7), plus golden frames.
 
 use libcpg_rust_fact_wire::events::{
+    CAPTURE_BY_VALUE, CAPTURE_BYTES, CAPTURE_LEDGER_TAG, CAPTURE_MUT_REF, CAPTURE_TAG, Capture,
     EVENT_DROP, EVENT_LEDGER_TAG, EVENT_STORAGE_LIVE, EventArtifact, EventLimits,
-    PLACE_EVENT_BYTES, PLACE_EVENT_TAG, PlaceEvent, decode, encode, validate_event,
+    PLACE_EVENT_BYTES, PLACE_EVENT_TAG, PlaceEvent, Suspension, decode, encode, validate_capture,
+    validate_event, validate_suspension,
 };
 use libcpg_rust_fact_wire::uses::{self, UseArtifact, UseLedger, UseLimits};
 use libcpg_rust_fact_wire::{
@@ -115,7 +117,93 @@ fn artifact(events: Vec<PlaceEvent>, ledgers: Vec<UseLedger>) -> EventArtifact {
         },
         events,
         ledgers,
+        suspensions: vec![],
+        captures: vec![],
+        capture_ledgers: closing(core::iter::empty(), 0),
     }
+}
+
+fn capture(body: u32, index: u32) -> Capture {
+    Capture {
+        body,
+        index,
+        source_id: 0,
+        mode: CAPTURE_BY_VALUE,
+        path_len: 0,
+        use_start: 20,
+        use_end: 24,
+        declaration_start: 4,
+        declaration_end: 8,
+        closure_start: 16,
+        closure_end: 30,
+    }
+}
+
+/// An artifact with no events and the given captures.
+fn with_captures(captures: Vec<Capture>, capture_ledgers: Vec<UseLedger>) -> EventArtifact {
+    let mut value = artifact(vec![], closing(core::iter::empty(), 0));
+    value.captures = captures;
+    value.capture_ledgers = capture_ledgers;
+    value
+}
+
+/// Valid captures with pairwise distinct keys.
+fn valid_captures() -> impl Strategy<Value = Vec<Capture>> {
+    prop::collection::btree_map(
+        (0_u32..2, 0_u32..4),
+        (
+            1_u8..5,
+            0_u8..3,
+            (0_u64..60, 1_u64..5),
+            (0_u64..60, 1_u64..5),
+            (0_u64..60, 1_u64..5),
+        ),
+        0..8,
+    )
+    .prop_map(|rows| {
+        rows.into_iter()
+            .map(
+                |((body, index), (mode, path_len, used, declared, closure))| Capture {
+                    body,
+                    index,
+                    source_id: 0,
+                    mode,
+                    path_len,
+                    use_start: used.0,
+                    use_end: used.0 + used.1,
+                    declaration_start: declared.0,
+                    declaration_end: declared.0 + declared.1,
+                    closure_start: closure.0,
+                    closure_end: closure.0 + closure.1,
+                },
+            )
+            .collect()
+    })
+}
+
+/// Captures whose every field may be out of range.
+fn arbitrary_capture() -> impl Strategy<Value = Capture> {
+    (
+        (0_u32..4, 0_u32..2, 0_u8..7),
+        (0_u64..70, 0_u64..70),
+        (0_u64..70, 0_u64..70),
+        (0_u64..70, 0_u64..70),
+    )
+        .prop_map(
+            |((body, source_id, mode), used, declared, closure)| Capture {
+                body,
+                index: 0,
+                source_id,
+                mode,
+                path_len: 0,
+                use_start: used.0,
+                use_end: used.1,
+                declaration_start: declared.0,
+                declaration_end: declared.1,
+                closure_start: closure.0,
+                closure_end: closure.1,
+            },
+        )
 }
 
 fn bytes_of(artifact: &EventArtifact) -> Result<Vec<u8>, Error> {
@@ -284,6 +372,123 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn prop_e5_a_capture_is_accepted_exactly_when_it_is_valid(row in arbitrary_capture()) {
+        let in_source = |start: u64, end: u64| start < end && end <= SOURCE_BYTES;
+        let expected = row.body < 2
+            && row.source_id == 0
+            && (1..=4).contains(&row.mode)
+            && in_source(row.use_start, row.use_end)
+            && in_source(row.declaration_start, row.declaration_end)
+            && in_source(row.closure_start, row.closure_end);
+        prop_assert_eq!(validate_capture(&row, 2, SOURCE_BYTES).is_ok(), expected);
+        let ledgers = closing(core::iter::once(row.body), 0);
+        prop_assert_eq!(bytes_of(&with_captures(vec![row], ledgers)).is_ok(), expected);
+    }
+
+    #[test]
+    fn prop_e6_captures_round_trip_and_their_ledgers_close(
+        captures in valid_captures(),
+        excluded in 0_u64..3,
+        damage in 0_u8..5,
+        body in 0_usize..2,
+    ) {
+        let ledgers = closing(captures.iter().map(|row| row.body), excluded);
+        let mut shuffled = captures.clone();
+        shuffled.reverse();
+        let bytes = bytes_of(&with_captures(shuffled, ledgers.clone())).expect("valid captures encode");
+        let decoded = decode(&bytes, &[trusted()], &EventLimits::local_test()).expect("canonical bytes decode");
+        prop_assert_eq!(&decoded.captures, &captures);
+        prop_assert_eq!(&decoded.capture_ledgers, &ledgers);
+        prop_assert_eq!(bytes_of(&decoded).expect("decoded value encodes"), bytes);
+
+        // A ledger that does not close, or a repeated key, is refused.
+        let mut broken = ledgers;
+        let mut rows = captures;
+        let expected = match damage {
+            0 => { broken[body].visited += 1; Error::Incomplete }
+            1 => { broken[body].emitted += 1; Error::Incomplete }
+            2 => { broken[body].excluded += 1; Error::Incomplete }
+            3 => { broken.remove(body); Error::Incomplete }
+            _ => {
+                prop_assume!(!rows.is_empty());
+                let mut twin = rows[0];
+                twin.path_len += 1;
+                rows.push(twin);
+                broken = closing(rows.iter().map(|row| row.body), excluded);
+                Error::Malformed("duplicate capture")
+            }
+        };
+        prop_assert_eq!(bytes_of(&with_captures(rows, broken)), Err(expected));
+    }
+}
+
+proptest! {
+    #[test]
+    fn prop_e7_suspensions_are_counted_with_the_events_of_their_body(
+        events in valid_events(),
+        blocks in prop::collection::btree_set((0_u32..2, 0_u32..5), 0..6),
+        excluded in 0_u64..3,
+    ) {
+        let suspensions: Vec<Suspension> = blocks
+            .into_iter()
+            .map(|(body, basic_block)| Suspension { body, basic_block, start_byte: 8, end_byte: 20 })
+            .collect();
+        let all_bodies: Vec<u32> = events
+            .iter()
+            .map(|event| event.body)
+            .chain(suspensions.iter().map(|suspension| suspension.body))
+            .collect();
+        let ledgers = closing(all_bodies.iter().copied(), excluded);
+        let mut value = artifact(events.clone(), ledgers.clone());
+        value.suspensions = suspensions.clone();
+        let bytes = bytes_of(&value).expect("valid rows encode");
+        let decoded = decode(&bytes, &[trusted()], &EventLimits::local_test()).expect("canonical bytes decode");
+        prop_assert_eq!(&decoded.suspensions, &suspensions);
+        prop_assert_eq!(&decoded.events, &events);
+        for (body, ledger) in decoded.ledgers.iter().enumerate() {
+            let rows = all_bodies.iter().filter(|&&row| row as usize == body).count() as u64;
+            prop_assert_eq!(ledger.emitted, rows);
+        }
+        // A ledger that counts only the events no longer closes.
+        if !suspensions.is_empty() {
+            value.ledgers = closing(events.iter().map(|event| event.body), excluded);
+            prop_assert_eq!(bytes_of(&value), Err(Error::Incomplete));
+        }
+        // An empty or out-of-source range is refused.
+        let bad = Suspension { body: 0, basic_block: 9, start_byte: 30, end_byte: 30 };
+        prop_assert!(validate_suspension(&bad, 2, SOURCE_BYTES).is_err());
+        let past_end = Suspension { end_byte: SOURCE_BYTES + 1, ..bad };
+        prop_assert!(validate_suspension(&past_end, 2, SOURCE_BYTES).is_err());
+        let no_body = Suspension { end_byte: 31, body: 2, ..bad };
+        prop_assert!(validate_suspension(&no_body, 2, SOURCE_BYTES).is_err());
+    }
+}
+
+#[test]
+fn golden_capture_frame_layout() {
+    let mut row = capture(1, 2);
+    row.mode = CAPTURE_MUT_REF;
+    row.path_len = 1;
+    let bytes = bytes_of(&with_captures(vec![row], closing(core::iter::once(1), 0)))
+        .expect("valid capture encodes");
+    let mut golden = Vec::with_capacity(CAPTURE_BYTES);
+    for field in [1_u32, 2, 0] {
+        golden.extend_from_slice(&field.to_le_bytes());
+    }
+    golden.extend_from_slice(&[4, 1, 0, 0]);
+    for field in [20_u64, 24, 4, 8, 16, 30] {
+        golden.extend_from_slice(&field.to_le_bytes());
+    }
+    assert_eq!(golden.len(), CAPTURE_BYTES);
+    assert!(
+        bytes.windows(golden.len()).any(|window| window == golden),
+        "the frame payload is the documented layout"
+    );
+    assert_eq!((CAPTURE_TAG, CAPTURE_LEDGER_TAG), (0x8005, 0x8006));
+}
+
 #[test]
 fn golden_event_frame_layout() {
     let row = PlaceEvent {
@@ -347,6 +552,20 @@ fn caller_body_ids_are_made_canonical() {
             body: 9,
             visited: 1,
             emitted: 1,
+            excluded: 0,
+        },
+    ];
+    value.capture_ledgers = vec![
+        UseLedger {
+            body: 4,
+            visited: 0,
+            emitted: 0,
+            excluded: 0,
+        },
+        UseLedger {
+            body: 9,
+            visited: 0,
+            emitted: 0,
             excluded: 0,
         },
     ];

@@ -31,8 +31,9 @@ use crate::analysis::{
 use crate::graph::{CodePropertyGraph, CpgNodeKind, NodeId, PlaceCapabilityEdgeKind};
 
 use super::{
-    admit_place_event, match_by_unique_key, refine_with_copy_facts, FactUnit, JoinRefusal,
-    PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin, SiteRelation,
+    admit_capture, admit_place_event, admit_suspension, match_by_unique_key,
+    refine_with_copy_facts, CaptureFact, FactUnit, JoinRefusal, PlaceEventFact,
+    RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin, SiteRelation, SuspensionFact,
 };
 
 pub use libcpg_rust_fact_wire::events::EventLimits as UseWireLimits;
@@ -124,6 +125,8 @@ pub struct RustUseFacts {
     unit: FactUnit,
     uses: Vec<PlaceUseFact>,
     events: Vec<PlaceEventFact>,
+    captures: Vec<CaptureFact>,
+    suspensions: Vec<SuspensionFact>,
 }
 
 impl RustUseFacts {
@@ -143,6 +146,28 @@ impl RustUseFacts {
     #[must_use]
     pub fn events(&self) -> &[PlaceEventFact] {
         &self.events
+    }
+
+    /// What closures and async bodies capture, ordered by body and position
+    /// in the capture list.
+    #[must_use]
+    pub fn captures(&self) -> &[CaptureFact] {
+        &self.captures
+    }
+
+    /// Where async bodies may suspend, ordered by body and block.
+    #[must_use]
+    pub fn suspensions(&self) -> &[SuspensionFact] {
+        &self.suspensions
+    }
+
+    /// The same facts presented as a different compilation, for tests of
+    /// the checks that refuse to combine two compilations.
+    #[cfg(test)]
+    pub(crate) fn as_another_compilation(&self) -> Self {
+        let mut other = self.clone();
+        other.unit.wire_sha256[0] ^= 1;
+        other
     }
 }
 
@@ -233,6 +258,8 @@ pub fn ingest_published_uses(
     let events::EventArtifact {
         uses: artifact,
         events: event_rows,
+        captures: capture_rows,
+        suspensions: suspension_rows,
         ..
     } = events::decode(checked.wire, core::slice::from_ref(&trusted), limits)
         .map_err(RustFactError::Decode)?;
@@ -255,6 +282,22 @@ pub fn ingest_published_uses(
                 .ok_or(RustFactError::PlaceUseRow)?,
         );
     }
+    let bodies = artifact.base.bodies.len();
+    let mut captures = Vec::new();
+    captures
+        .try_reserve_exact(capture_rows.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &capture_rows {
+        captures.push(admit_capture(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
+    let mut suspensions = Vec::new();
+    suspensions
+        .try_reserve_exact(suspension_rows.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &suspension_rows {
+        suspensions
+            .push(admit_suspension(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
     Ok(RustUseFacts {
         unit: FactUnit {
             unit_identity: checked.unit_identity,
@@ -267,6 +310,8 @@ pub fn ingest_published_uses(
         },
         uses,
         events,
+        captures,
+        suspensions,
     })
 }
 

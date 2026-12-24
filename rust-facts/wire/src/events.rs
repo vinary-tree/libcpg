@@ -11,6 +11,13 @@
 //!   body, counting the candidates the producer visited, emitted and
 //!   excluded.
 //!
+//! * [`SUSPENSION_TAG`] frames hold one [`Suspension`] each (24 bytes): a
+//!   point where an async body may suspend. They are counted in the event
+//!   ledger.
+//! * [`CAPTURE_TAG`] frames hold one [`Capture`] each (64 bytes): a
+//!   variable captured by a closure or by an async body, and how.
+//! * [`CAPTURE_LEDGER_TAG`] frames hold one ledger per body for captures.
+//!
 //! A drop recorded here comes from MIR before drop elaboration, so it means
 //! "the variable is dropped here if it still holds a value", not "a
 //! destructor runs here".
@@ -18,7 +25,7 @@
 //! [`decode`] returns rows only when the place-use part is accepted, every
 //! event row is valid, no two events share a key, and every body's event
 //! ledger closes. The rules are modelled in
-//! `formal/rocq/RustFactsEventWire.v` (invariants E0 to E4); the byte layout
+//! `formal/rocq/RustFactsEventWire.v` (invariants E0 to E7); the byte layout
 //! is documented in `docs/use-v1.md`.
 
 use crate::uses::{
@@ -33,6 +40,26 @@ pub const PLACE_EVENT_TAG: u16 = 0x8003;
 pub const EVENT_LEDGER_TAG: u16 = 0x8004;
 /// Encoded size of a [`PlaceEvent`] row.
 pub const PLACE_EVENT_BYTES: usize = 56;
+/// Frame tag of a [`Suspension`] row.
+pub const SUSPENSION_TAG: u16 = 0x8007;
+/// Encoded size of a [`Suspension`] row.
+pub const SUSPENSION_BYTES: usize = 24;
+/// Frame tag of a [`Capture`] row.
+pub const CAPTURE_TAG: u16 = 0x8005;
+/// Frame tag of a capture ledger row.
+pub const CAPTURE_LEDGER_TAG: u16 = 0x8006;
+/// Encoded size of a [`Capture`] row.
+pub const CAPTURE_BYTES: usize = 64;
+
+/// Capture mode: the variable is moved or copied into the closure.
+pub const CAPTURE_BY_VALUE: u8 = 1;
+/// Capture mode: the closure holds a shared reference.
+pub const CAPTURE_SHARED_REF: u8 = 2;
+/// Capture mode: the closure holds a unique reference it does not mutate
+/// through (a `&mut` variable used immutably).
+pub const CAPTURE_UNIQUE_REF: u8 = 3;
+/// Capture mode: the closure holds a mutable reference.
+pub const CAPTURE_MUT_REF: u8 = 4;
 
 /// Event kind: the variable's storage becomes live.
 pub const EVENT_STORAGE_LIVE: u8 = 1;
@@ -78,6 +105,66 @@ impl PlaceEvent {
     }
 }
 
+/// One point where an async body or generator may suspend (`.await`,
+/// `yield`). Suspensions are counted in the event ledger of their body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Suspension {
+    /// Arbitrary caller body ID on encode; canonical zero-based ID on decode.
+    pub body: u32,
+    /// Basic block that ends with the suspension.
+    pub basic_block: u32,
+    /// First byte of the suspension point in the source text: the `await`
+    /// keyword of `expr.await`, or the `yield` expression.
+    pub start_byte: u64,
+    /// One past its last byte.
+    pub end_byte: u64,
+}
+
+impl Suspension {
+    /// The key no two suspensions of one file may share.
+    #[must_use]
+    pub const fn key(&self) -> (u32, u32) {
+        (self.body, self.basic_block)
+    }
+}
+
+/// One variable captured by a closure or async body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Capture {
+    /// The closure's or async body's ID: an arbitrary caller ID on encode,
+    /// the canonical zero-based ID on decode.
+    pub body: u32,
+    /// Position of this capture among the body's captures.
+    pub index: u32,
+    /// Caller source ID on encode; zero on decode.
+    pub source_id: u32,
+    /// [`CAPTURE_BY_VALUE`] to [`CAPTURE_MUT_REF`].
+    pub mode: u8,
+    /// Number of field or dereference steps from the variable to the
+    /// captured place; 0 when the whole variable is captured.
+    pub path_len: u8,
+    /// First byte of the use that caused the capture.
+    pub use_start: u64,
+    /// One past the last byte of that use.
+    pub use_end: u64,
+    /// First byte of the captured variable's binding.
+    pub declaration_start: u64,
+    /// One past the last byte of the binding.
+    pub declaration_end: u64,
+    /// First byte of the closure expression or async body.
+    pub closure_start: u64,
+    /// One past its last byte.
+    pub closure_end: u64,
+}
+
+impl Capture {
+    /// The key no two captures of one file may share.
+    #[must_use]
+    pub const fn key(&self) -> (u32, u32) {
+        (self.body, self.index)
+    }
+}
+
 /// A place-use artifact extended with place events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventArtifact {
@@ -87,6 +174,12 @@ pub struct EventArtifact {
     pub events: Vec<PlaceEvent>,
     /// One event ledger per body. Decoding returns them ordered by body.
     pub ledgers: Vec<UseLedger>,
+    /// Suspension rows. Decoding returns them ordered by key.
+    pub suspensions: Vec<Suspension>,
+    /// Capture rows. Decoding returns them ordered by key.
+    pub captures: Vec<Capture>,
+    /// One capture ledger per body. Decoding returns them ordered by body.
+    pub capture_ledgers: Vec<UseLedger>,
 }
 
 /// Admission bounds for a file with place events.
@@ -96,6 +189,8 @@ pub struct EventLimits {
     pub uses: UseLimits,
     /// Most event rows accepted.
     pub events: usize,
+    /// Most capture rows accepted.
+    pub captures: usize,
 }
 
 impl EventLimits {
@@ -104,10 +199,11 @@ impl EventLimits {
     #[must_use]
     pub const fn local_test() -> Self {
         let mut uses = UseLimits::local_test();
-        uses.base.extensions = 16_384 + 16_384 + 8_192;
+        uses.base.extensions = 16_384 + 16_384 + 16_384 + 4_096 + 12_288;
         Self {
             uses,
             events: 16_384,
+            captures: 4_096,
         }
     }
 }
@@ -131,17 +227,138 @@ pub fn validate_event(event: &PlaceEvent, bodies: usize, source_bytes: u64) -> R
     }
 }
 
-/// Checks the rules that span events: unique keys, and one closing ledger
-/// per body. `events` must be ordered by key and `ledgers` by body.
+/// Whether `capture` satisfies every per-row rule, for a file with `bodies`
+/// bodies whose source text is `source_bytes` long.
+pub fn validate_capture(capture: &Capture, bodies: usize, source_bytes: u64) -> Result<(), Error> {
+    let in_source = |start: u64, end: u64| start < end && end <= source_bytes;
+    let valid = (capture.body as usize) < bodies
+        && capture.source_id == 0
+        && matches!(capture.mode, CAPTURE_BY_VALUE..=CAPTURE_MUT_REF)
+        && in_source(capture.use_start, capture.use_end)
+        && in_source(capture.declaration_start, capture.declaration_end)
+        && in_source(capture.closure_start, capture.closure_end);
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::Malformed("capture"))
+    }
+}
+
+/// Checks the rules that span captures: unique keys, and one closing
+/// ledger per body. Both slices must be ordered.
+fn check_captures_closed(
+    captures: &[Capture],
+    ledgers: &[UseLedger],
+    bodies: usize,
+) -> Result<(), Error> {
+    if captures
+        .windows(2)
+        .any(|pair| pair[0].key() == pair[1].key())
+    {
+        return Err(Error::Malformed("duplicate capture"));
+    }
+    check_closed_counts(captures.iter().map(|capture| capture.body), ledgers, bodies)
+}
+
+fn pack_capture(capture: &Capture) -> Result<Vec<u8>, Error> {
+    let mut bytes = reserve(CAPTURE_BYTES)?;
+    for field in [capture.body, capture.index, capture.source_id] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[capture.mode, capture.path_len, 0, 0]);
+    for field in [
+        capture.use_start,
+        capture.use_end,
+        capture.declaration_start,
+        capture.declaration_end,
+        capture.closure_start,
+        capture.closure_end,
+    ] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+fn unpack_capture(bytes: &[u8]) -> Result<Capture, Error> {
+    if bytes.len() != CAPTURE_BYTES || bytes[14..16] != [0, 0] {
+        return Err(Error::Malformed("capture frame"));
+    }
+    Ok(Capture {
+        body: u32_at(bytes, 0),
+        index: u32_at(bytes, 4),
+        source_id: u32_at(bytes, 8),
+        mode: bytes[12],
+        path_len: bytes[13],
+        use_start: u64_at(bytes, 16),
+        use_end: u64_at(bytes, 24),
+        declaration_start: u64_at(bytes, 32),
+        declaration_end: u64_at(bytes, 40),
+        closure_start: u64_at(bytes, 48),
+        closure_end: u64_at(bytes, 56),
+    })
+}
+
+/// Whether `suspension` names a body of the file and a non-empty range of
+/// its source text.
+pub fn validate_suspension(
+    suspension: &Suspension,
+    bodies: usize,
+    source_bytes: u64,
+) -> Result<(), Error> {
+    if (suspension.body as usize) < bodies
+        && suspension.start_byte < suspension.end_byte
+        && suspension.end_byte <= source_bytes
+    {
+        Ok(())
+    } else {
+        Err(Error::Malformed("suspension"))
+    }
+}
+
+/// Checks the rules that span events and suspensions: unique keys, and one
+/// closing ledger per body that counts both. All three slices must be
+/// ordered.
 fn check_events_closed(
     events: &[PlaceEvent],
+    suspensions: &[Suspension],
     ledgers: &[UseLedger],
     bodies: usize,
 ) -> Result<(), Error> {
     if events.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
         return Err(Error::Malformed("duplicate place event"));
     }
-    check_closed_counts(events.iter().map(|event| event.body), ledgers, bodies)
+    if suspensions
+        .windows(2)
+        .any(|pair| pair[0].key() == pair[1].key())
+    {
+        return Err(Error::Malformed("duplicate suspension"));
+    }
+    let mut row_bodies = reserve(events.len() + suspensions.len())?;
+    row_bodies.extend(events.iter().map(|event| event.body));
+    row_bodies.extend(suspensions.iter().map(|suspension| suspension.body));
+    row_bodies.sort_unstable();
+    check_closed_counts(row_bodies.into_iter(), ledgers, bodies)
+}
+
+fn pack_suspension(suspension: &Suspension) -> Result<Vec<u8>, Error> {
+    let mut bytes = reserve(SUSPENSION_BYTES)?;
+    bytes.extend_from_slice(&suspension.body.to_le_bytes());
+    bytes.extend_from_slice(&suspension.basic_block.to_le_bytes());
+    bytes.extend_from_slice(&suspension.start_byte.to_le_bytes());
+    bytes.extend_from_slice(&suspension.end_byte.to_le_bytes());
+    Ok(bytes)
+}
+
+fn unpack_suspension(bytes: &[u8]) -> Result<Suspension, Error> {
+    if bytes.len() != SUSPENSION_BYTES {
+        return Err(Error::Malformed("suspension frame"));
+    }
+    Ok(Suspension {
+        body: u32_at(bytes, 0),
+        basic_block: u32_at(bytes, 4),
+        start_byte: u64_at(bytes, 8),
+        end_byte: u64_at(bytes, 16),
+    })
 }
 
 fn pack_event(event: &PlaceEvent) -> Result<Vec<u8>, Error> {
@@ -197,8 +414,14 @@ pub fn encode(
     if artifact.events.len() > limits.events {
         return Err(Error::Limit("place events"));
     }
+    if artifact.captures.len() > limits.captures {
+        return Err(Error::Limit("captures"));
+    }
+    if artifact.suspensions.len() > limits.events {
+        return Err(Error::Limit("suspensions"));
+    }
     let base = &artifact.uses.base;
-    if artifact.ledgers.len() > limits.uses.base.bodies {
+    if artifact.ledgers.len().max(artifact.capture_ledgers.len()) > limits.uses.base.bodies {
         return Err(Error::Limit("bodies"));
     }
     if base.sources.len() != 1 {
@@ -229,8 +452,47 @@ pub fn encode(
             });
         }
         ledgers.sort_unstable_by_key(|ledger| ledger.body);
-        check_events_closed(&events, &ledgers, bodies)?;
-        let mut frames = reserve(events.len() + ledgers.len())?;
+        let mut suspensions = reserve(artifact.suspensions.len())?;
+        for suspension in &artifact.suspensions {
+            let canonical = Suspension {
+                body: map_id(body_map, suspension.body)?,
+                ..*suspension
+            };
+            validate_suspension(&canonical, bodies, source.byte_length)?;
+            suspensions.push(canonical);
+        }
+        suspensions.sort_unstable_by_key(Suspension::key);
+        check_events_closed(&events, &suspensions, &ledgers, bodies)?;
+        let mut captures = reserve(artifact.captures.len())?;
+        for capture in &artifact.captures {
+            if capture.source_id != source.id {
+                return Err(Error::Malformed("capture"));
+            }
+            let canonical = Capture {
+                body: map_id(body_map, capture.body)?,
+                source_id: 0,
+                ..*capture
+            };
+            validate_capture(&canonical, bodies, source.byte_length)?;
+            captures.push(canonical);
+        }
+        captures.sort_unstable_by_key(Capture::key);
+        let mut capture_ledgers = reserve(artifact.capture_ledgers.len())?;
+        for ledger in &artifact.capture_ledgers {
+            capture_ledgers.push(UseLedger {
+                body: map_id(body_map, ledger.body)?,
+                ..*ledger
+            });
+        }
+        capture_ledgers.sort_unstable_by_key(|ledger| ledger.body);
+        check_captures_closed(&captures, &capture_ledgers, bodies)?;
+        let mut frames = reserve(
+            events.len()
+                + ledgers.len()
+                + captures.len()
+                + capture_ledgers.len()
+                + suspensions.len(),
+        )?;
         for event in &events {
             frames.push(Extension {
                 tag: PLACE_EVENT_TAG,
@@ -243,6 +505,24 @@ pub fn encode(
                 payload: pack_ledger(ledger)?,
             });
         }
+        for capture in &captures {
+            frames.push(Extension {
+                tag: CAPTURE_TAG,
+                payload: pack_capture(capture)?,
+            });
+        }
+        for ledger in &capture_ledgers {
+            frames.push(Extension {
+                tag: CAPTURE_LEDGER_TAG,
+                payload: pack_ledger(ledger)?,
+            });
+        }
+        for suspension in &suspensions {
+            frames.push(Extension {
+                tag: SUSPENSION_TAG,
+                payload: pack_suspension(suspension)?,
+            });
+        }
         Ok(frames)
     })
 }
@@ -251,7 +531,9 @@ pub fn encode(
 ///
 /// Returns the rows only when the place-use part is accepted by the rules
 /// of [`crate::uses::decode`], every event row is valid, no two events
-/// share a key, and every body has one closing event ledger.
+/// share a key, every capture row is valid, no two captures share a key,
+/// and every body has one closing event ledger and one closing capture
+/// ledger.
 pub fn decode(
     bytes: &[u8],
     trusted_sources: &[TrustedSource],
@@ -259,6 +541,9 @@ pub fn decode(
 ) -> Result<EventArtifact, Error> {
     let mut events = Vec::new();
     let mut ledgers = Vec::new();
+    let mut captures = Vec::new();
+    let mut capture_ledgers = Vec::new();
+    let mut suspensions = Vec::new();
     let uses = uses::decode_with(bytes, trusted_sources, &limits.uses, |extension| {
         match extension.tag {
             PLACE_EVENT_TAG => {
@@ -279,6 +564,33 @@ pub fn decode(
                     .map_err(|_| Error::Limit("allocation"))?;
                 ledgers.push(unpack_ledger(&extension.payload)?);
             }
+            SUSPENSION_TAG => {
+                if suspensions.len() == limits.events {
+                    return Err(Error::Limit("suspensions"));
+                }
+                suspensions
+                    .try_reserve(1)
+                    .map_err(|_| Error::Limit("allocation"))?;
+                suspensions.push(unpack_suspension(&extension.payload)?);
+            }
+            CAPTURE_TAG => {
+                if captures.len() == limits.captures {
+                    return Err(Error::Limit("captures"));
+                }
+                captures
+                    .try_reserve(1)
+                    .map_err(|_| Error::Limit("allocation"))?;
+                captures.push(unpack_capture(&extension.payload)?);
+            }
+            CAPTURE_LEDGER_TAG => {
+                if capture_ledgers.len() == limits.uses.base.bodies {
+                    return Err(Error::Limit("bodies"));
+                }
+                capture_ledgers
+                    .try_reserve(1)
+                    .map_err(|_| Error::Limit("allocation"))?;
+                capture_ledgers.push(unpack_ledger(&extension.payload)?);
+            }
             _ => return Err(Error::UnsupportedSchema),
         }
         Ok(())
@@ -290,10 +602,23 @@ pub fn decode(
     }
     events.sort_unstable_by_key(PlaceEvent::key);
     ledgers.sort_unstable_by_key(|ledger| ledger.body);
-    check_events_closed(&events, &ledgers, bodies)?;
+    for suspension in &suspensions {
+        validate_suspension(suspension, bodies, source_bytes)?;
+    }
+    suspensions.sort_unstable_by_key(Suspension::key);
+    check_events_closed(&events, &suspensions, &ledgers, bodies)?;
+    for capture in &captures {
+        validate_capture(capture, bodies, source_bytes)?;
+    }
+    captures.sort_unstable_by_key(Capture::key);
+    capture_ledgers.sort_unstable_by_key(|ledger| ledger.body);
+    check_captures_closed(&captures, &capture_ledgers, bodies)?;
     Ok(EventArtifact {
         uses,
         events,
         ledgers,
+        suspensions,
+        captures,
+        capture_ledgers,
     })
 }

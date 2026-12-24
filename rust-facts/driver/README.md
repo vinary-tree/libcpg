@@ -179,6 +179,50 @@ The private output directory must exist with owner-only permissions and at least
 
 [`RustFactsPublication.tla`](../../formal/tla/RustFactsPublication.tla) checks 56 reachable states of the fresh-attempt stage, commit-reservation, rename, and directory-sync protocol, including accepted cancellation before reservation and failure on either side of the visibility point. [`RustFactsPublication.v`](../../formal/rocq/RustFactsPublication.v) proves soundness and completeness of the arbitrary-observation seven-part gate. A separate [replay model](../../formal/tla/RustFactsReplay.tla) checks nine states starting from a visible but durability-unknown exact receipt; its invariant forbids `Complete` without byte equality and a successful directory sync. The corresponding [Rocq replay gate](../../formal/rocq/RustFactsReplay.v) proves the same pure conjunction. None of these models proves rustc or filesystem implementation correctness: executable tests refine them by exercising the fixed binary, real full compilation, delayed E0382 failure, supported Copy/Move publication, timeout, SIGTERM cancellation, SIGKILL/restart, malformed/truncated frames, output/disk caps, exact replay, injected failed and successful replay sync, collision, descendant process-group kill, tampered receipts, and a 64 KiB production-reader stack. The model treats `renameat2` as an atomic primitive; the implementation invokes precisely that primitive and has no nonatomic fallback.
 
+**Listing the supervisor's children.** Before it starts a worker and
+after it stops one, the supervisor lists the child processes of its own
+process by reading, for each of its threads, the kernel's file
+`/proc/self/task/<thread>/children`. The lists are read one thread at a
+time. They form a consistent snapshot only if no thread exits during the
+pass: the kernel re-parents the children of an exiting thread to another
+thread of the same process, possibly one whose list was already read, and
+the exiting thread's own file disappears.
+
+```text
+DIRECT-CHILDREN():
+  repeat at most 16 times:
+    pass := read every thread's child list
+    if a thread's entry vanished during the pass:  discard the pass
+    else if the pass failed for another reason:    return CleanupUncertain
+    else:                                          return the pass
+  return CleanupUncertain
+```
+
+A returned list always comes from one stable pass; passes that never
+stabilise are refused, not trusted; any other failure ends the attempt at
+once. [`RustFactsChildScan.v`](../../formal/rocq/RustFactsChildScan.v)
+proves these three statements (Q0 to Q2) and
+`src/publication.rs` tests them under the same names. The published
+worker runs in a process with exactly one thread, where every pass is
+stable and the loop runs once.
+
+**Unit tests share one process.** The supervisor treats every child of its
+process as its own: it refuses to start while any exists, and its cleanup
+kills and reaps all of them. The test harness runs tests on parallel
+threads of one process, so two rules keep the tests faithful to the
+single-thread production setting:
+
+- every section that owns child processes (a supervised worker, the
+  `rustc -vV` identity probe) holds one test-only lock,
+  `own_child_processes`, for as long as its children exist;
+- the bounded retry above absorbs threads of other tests exiting during a
+  scan.
+
+Without the first rule one test's cleanup kills another test's worker;
+without the second, a scan fails whenever a thread exits at the wrong
+moment. Both failures depended on timing and appeared only under load.
+Each rule has a regression test that fails when the rule is removed.
+
 The external CLI grammar is deliberately narrow:
 
 ```bash
@@ -257,9 +301,9 @@ file. A Copy or Move of a whole local is not a candidate here; the site
 profile owns it.
 
 The admission rule is `classify_place_use` in `src/place_use.rs`, modelled in
-`formal/rocq/RustFactsPlaceUse.v` (U0 to U5) and tested in
+`formal/rocq/RustFactsPlaceUse.v` (U0 to U7) and tested in
 `tests/place_use.rs`, which also pins what the compiler reports for
-`tests/fixtures/place_use.rs` (14 rows, including the two-phase borrow of a
+`tests/fixtures/place_use.rs` (42 rows, including the two-phase borrow of a
 `push` receiver and the reborrow behind `view.len()`).
 
 The same file carries **place events** for variables written in the source:
@@ -269,3 +313,50 @@ when the local is a source variable, the event concerns the whole local,
 and both the event span and the variable's binding are non-empty ranges of
 the admitted source file. Drops are those of Built MIR, before drop
 elaboration.
+
+The parameters of an `async fn` are dropped in the body the compiler
+generates for it, at a span it marks as its own `async` desugaring. Such a
+span is not a macro expansion: its bytes are the function body the user
+wrote. The scanner accepts it for events when the desugaring sits directly
+over user code, so those drops are reported at the closing brace of the
+function.
+
+### Captures and suspension points
+
+The same file carries two more kinds of row, laid out in
+[`../wire/docs/use-v1.md`](../wire/docs/use-v1.md).
+
+**Captures.** For every body that is a closure or an `async` block, the
+scanner reads the compiler's capture list (`closure_captures`). Each entry
+is a candidate, counted in a third per-body ledger. An entry is emitted
+when its mode is by value or one of the three reference kinds, and its
+use, the captured variable's binding and the closure expression are all
+non-empty ranges of the admitted source file (`classify_capture`,
+invariant U7). The generated body of an `async fn` captures the function's
+parameters at desugared spans; those entries are counted as excluded.
+
+**Suspension points.** Every `yield` terminator is a candidate, counted in
+the event ledger of its body. The compiler places the suspension of
+`expr.await` at the `await` keyword and marks that span as its `await`
+desugaring; the scanner accepts it on the same condition as above. A
+generator written with the unstable `yield` syntax is reported at the
+yield expression.
+
+```text
+SCAN-BODY(body):
+  for each block b of body, in order:
+    for each statement: record place uses and storage events   (as before)
+    if b ends in Yield:  count one event candidate; emit a suspension row
+                         when its span is user text
+    if b ends in Drop:   count and emit a drop event            (as before)
+  if body is a closure or async block:
+    for each entry of the compiler's capture list:
+      count one capture candidate; emit a capture row when admitted
+```
+
+`tests/place_use.rs` pins, for the fixture: four captures (a shared
+reference, a mutable reference, a field taken by value by a `move`
+closure, and a variable taken by value by an `async move` block), three
+captures excluded as `async fn` parameters, three suspension points at
+`leaf(1).await`, `inner.await` and `leaf(2).await`, and the two `yield`
+expressions of a source-level generator.

@@ -12,7 +12,10 @@ Import ListNotations.
     PROPERTY E1 prop_e1_an_event_is_accepted_exactly_when_it_is_valid ANCHOR validate_event
     PROPERTY E2 prop_e2_two_events_with_one_key_are_refused ANCHOR check_events_closed
     PROPERTY E3 prop_e3_an_event_ledger_that_does_not_close_is_refused ANCHOR check_events_closed
-    PROPERTY E4 prop_e4_a_use_file_is_not_an_event_file_and_conversely ANCHOR decode *)
+    PROPERTY E4 prop_e4_a_use_file_is_not_an_event_file_and_conversely ANCHOR decode
+    PROPERTY E5 prop_e5_a_capture_is_accepted_exactly_when_it_is_valid ANCHOR validate_capture
+    PROPERTY E6 prop_e6_captures_round_trip_and_their_ledgers_close ANCHOR check_captures_closed
+    PROPERTY E7 prop_e7_suspensions_are_counted_with_the_events_of_their_body ANCHOR check_events_closed *)
 
 Record Event := {
   body : nat;
@@ -141,6 +144,122 @@ Proof.
   destruct bodies; [lia |]. simpl. apply andb_false_r.
 Qed.
 
+(** ** Captures
+
+    A capture row says that a closure or async body captures a variable,
+    and how. Modes: 1 by value, 2 shared reference, 3 unique reference,
+    4 mutable reference. *)
+Record Capture := {
+  capture_body : nat;
+  capture_index : nat;
+  mode : nat;
+  path_length : nat;
+  use_start : nat;
+  use_end : nat;
+  binding_start : nat;
+  binding_end : nat;
+  closure_start : nat;
+  closure_end : nat
+}.
+
+Definition in_source (source_bytes first last : nat) : bool :=
+  (first <? last) && (last <=? source_bytes).
+
+Definition capture_valid (bodies source_bytes : nat) (capture : Capture) : bool :=
+  (capture_body capture <? bodies)
+  && (1 <=? mode capture) && (mode capture <=? 4)
+  && in_source source_bytes (use_start capture) (use_end capture)
+  && in_source source_bytes (binding_start capture) (binding_end capture)
+  && in_source source_bytes (closure_start capture) (closure_end capture).
+
+(** E5: a capture is accepted exactly when it names a body of the file, has
+    a registered mode, and its three ranges lie in the source. *)
+Theorem a_capture_is_accepted_exactly_when_it_is_valid :
+  forall bodies source_bytes capture,
+  capture_valid bodies source_bytes capture = true <->
+  capture_body capture < bodies /\ 1 <= mode capture <= 4 /\
+  use_start capture < use_end capture <= source_bytes /\
+  binding_start capture < binding_end capture <= source_bytes /\
+  closure_start capture < closure_end capture <= source_bytes.
+Proof.
+  intros bodies source_bytes capture. unfold capture_valid, in_source.
+  rewrite !andb_true_iff, !Nat.ltb_lt, !Nat.leb_le. tauto.
+Qed.
+
+Definition capture_fields (capture : Capture) : list nat :=
+  [capture_body capture; capture_index capture; mode capture; path_length capture;
+   use_start capture; use_end capture; binding_start capture; binding_end capture;
+   closure_start capture; closure_end capture].
+
+Definition capture_of_fields (values : list nat) : option Capture :=
+  match values with
+  | [a; b; c; d; e; f; g; h; i; j] => Some (Build_Capture a b c d e f g h i j)
+  | _ => None
+  end.
+
+Definition captures_of (target : nat) (captures : list Capture) : nat :=
+  length (filter (fun capture => capture_body capture =? target) captures).
+
+Definition capture_closes (target : nat) (captures : list Capture) (ledger : Ledger) : bool :=
+  (visited ledger =? emitted ledger + excluded ledger)
+  && (emitted ledger =? captures_of target captures).
+
+(** E6: reading back a written capture returns it, and a closing capture
+    ledger accounts for every candidate of its body. *)
+Theorem captures_round_trip_and_their_ledgers_close : forall capture,
+  capture_of_fields (capture_fields capture) = Some capture.
+Proof. intros []. reflexivity. Qed.
+
+Theorem a_closing_capture_ledger_accounts_for_every_candidate :
+  forall target captures ledger,
+  capture_closes target captures ledger = true ->
+  visited ledger = captures_of target captures + excluded ledger.
+Proof.
+  intros target captures ledger closed. unfold capture_closes in closed.
+  rewrite andb_true_iff, !Nat.eqb_eq in closed. lia.
+Qed.
+
+(** ** Suspensions
+
+    A suspension row names a body and the range of the suspending
+    expression. Suspensions are counted in the event ledger of their body,
+    so that ledger closes over events and suspensions together. *)
+Definition closes_with (target : nat) (events : list Event) (suspension_bodies : list nat)
+    (ledger : Ledger) : bool :=
+  (visited ledger =? emitted ledger + excluded ledger)
+  && (emitted ledger =?
+        rows_of target events + count_occ Nat.eq_dec suspension_bodies target).
+
+(** E7: a closing event ledger accounts for every storage, drop and
+    suspension candidate of its body. *)
+Theorem suspensions_are_counted_with_the_events_of_their_body :
+  forall target events suspension_bodies ledger,
+  closes_with target events suspension_bodies ledger = true ->
+  visited ledger =
+    rows_of target events + count_occ Nat.eq_dec suspension_bodies target
+    + excluded ledger.
+Proof.
+  intros target events suspension_bodies ledger closed. unfold closes_with in closed.
+  rewrite andb_true_iff, !Nat.eqb_eq in closed. lia.
+Qed.
+
+Theorem a_ledger_that_ignores_suspensions_does_not_close :
+  forall target events suspension_bodies ledger,
+  In target suspension_bodies -> closes target events ledger = true ->
+  closes_with target events suspension_bodies ledger = false.
+Proof.
+  intros target events suspension_bodies ledger present closed.
+  unfold closes in closed. unfold closes_with.
+  rewrite andb_true_iff, !Nat.eqb_eq in closed. destruct closed as [balance counted].
+  apply (count_occ_In Nat.eq_dec) in present.
+  rewrite balance, Nat.eqb_refl. simpl. apply Nat.eqb_neq. lia.
+Qed.
+
+Print Assumptions suspensions_are_counted_with_the_events_of_their_body.
+Print Assumptions a_ledger_that_ignores_suspensions_does_not_close.
+Print Assumptions a_capture_is_accepted_exactly_when_it_is_valid.
+Print Assumptions captures_round_trip_and_their_ledgers_close.
+Print Assumptions a_closing_capture_ledger_accounts_for_every_candidate.
 Print Assumptions reading_a_written_event_returns_it.
 Print Assumptions an_event_is_accepted_exactly_when_it_is_valid.
 Print Assumptions two_events_with_one_key_are_refused.

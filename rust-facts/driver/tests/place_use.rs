@@ -5,11 +5,13 @@
 extern crate rustc_driver;
 
 use libcpg_rust_fact_driver::{
-    BuildSpec, PathStep, PinnedCompiler, PlaceEventPredicate, PlaceUsePredicate, SourceSnapshot,
-    StructuralOutcome, UseAccess, classify_place_event, classify_place_use, count_candidate,
-    prepare_structural, prepare_uses, wire_path,
+    BuildSpec, CapturePredicate, PathStep, PinnedCompiler, PlaceEventPredicate, PlaceUsePredicate,
+    SourceSnapshot, StructuralOutcome, UseAccess, classify_capture, classify_place_event,
+    classify_place_use, count_candidate, prepare_structural, prepare_uses, wire_path,
 };
-use libcpg_rust_fact_wire::events::{self, EventLimits};
+use libcpg_rust_fact_wire::events::{
+    self, EVENT_DROP, EVENT_STORAGE_DEAD, EVENT_STORAGE_LIVE, EventLimits,
+};
 use libcpg_rust_fact_wire::uses::{self, UseLedger, UseLimits};
 use libcpg_rust_fact_wire::{Limits, TrustedSource};
 use proptest::prelude::*;
@@ -138,6 +140,24 @@ proptest! {
     }
 
     #[test]
+    fn prop_u7_a_capture_is_emitted_only_with_a_mode_and_three_source_ranges(
+        flags in (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
+    ) {
+        let predicate = CapturePredicate {
+            mode_supported: flags.0,
+            use_bounded: flags.1,
+            binding_bounded: flags.2,
+            closure_bounded: flags.3,
+        };
+        let expected = flags.0 && flags.1 && flags.2 && flags.3;
+        prop_assert_eq!(classify_capture(predicate), expected);
+        let ledger = UseLedger { body: 0, visited: 3, emitted: 2, excluded: 1 };
+        let counted = count_candidate(ledger, classify_capture(predicate)).expect("no overflow");
+        prop_assert_eq!(counted.visited, 4);
+        prop_assert_eq!(counted.emitted == 3, expected);
+    }
+
+    #[test]
     fn prop_u3_unsupported_or_long_path_never_emits(predicate in predicates(), path in steps()) {
         let (supported, wire) = wire_path(&path);
         let independent = path.iter().all(|step| match step {
@@ -209,9 +229,16 @@ const FIXTURE: &str = include_str!("fixtures/place_use.rs");
 fn compile(
     prepare: fn(SourceSnapshot) -> Result<StructuralOutcome, libcpg_rust_fact_driver::DriverError>,
 ) -> (Vec<u8>, TrustedSource) {
+    compile_source(FIXTURE, prepare)
+}
+
+fn compile_source(
+    source: &str,
+    prepare: fn(SourceSnapshot) -> Result<StructuralOutcome, libcpg_rust_fact_driver::DriverError>,
+) -> (Vec<u8>, TrustedSource) {
     let directory = tempfile::tempdir().expect("private fixture");
     let path = directory.path().join("unit.rs");
-    fs::write(&path, FIXTURE).expect("write fixture");
+    fs::write(&path, source).expect("write fixture");
     let snapshot = SourceSnapshot::capture(&BuildSpec::one_file(path, PinnedCompiler::CURRENT))
         .expect("pinned source");
     let trusted = TrustedSource {
@@ -220,7 +247,7 @@ fn compile(
             .to_str()
             .expect("UTF-8 path")
             .to_owned(),
-        bytes: FIXTURE.as_bytes().to_vec(),
+        bytes: source.as_bytes().to_vec(),
     };
     match prepare(snapshot).expect("typed outcome") {
         StructuralOutcome::Candidate(candidate) => (candidate.bytes().to_vec(), trusted),
@@ -244,8 +271,8 @@ fn pinned_compiler_reports_field_uses_and_borrows() {
     // Name each body by the function whose text contains its rows.
     let function_of = |start: u64| {
         let before = &FIXTURE[..start as usize];
-        let at = before.rfind("pub fn ").expect("row lies in a function");
-        let name = &before[at + 7..];
+        let at = before.rfind(" fn ").expect("row lies in a function");
+        let name = &before[at + 4..];
         name[..name
             .find('(')
             .expect("function name ends at its parameters")]
@@ -310,23 +337,54 @@ fn pinned_compiler_reports_field_uses_and_borrows() {
         // `guard.0.len()` borrows a field of `guard`.
         row("scoped", "guard.0", 3, &[0]),
         row("scoped", "length + guard.0.len()", 2, &[0]),
+        // Creating a closure borrows what it captures by reference.
+        row("captures", "|| text.len()", 3, &[]),
+        row("captures", "|| count += 1", 4, &[]),
+        // Calling a closure borrows the closure itself.
+        row("captures", "bump", 4, &[]),
+        row("captures", "read", 3, &[]),
+        row("captures", "taken()", 3, &[]),
+        row("captures", "pair.right", 2, &[0]),
+        row("captures", "count += 1", 2, &[0]),
+        row("captures", "size + taken().len()", 2, &[0]),
+        row("captures", "size + taken().len() + count as usize", 2, &[0]),
+        // Inside `read`, `text` is reached through the closure's
+        // environment: a dereference, the captured field, a dereference.
+        row("captures", "text", 3, &[deref, 0, deref]),
+        row("leaf", "value + 1", 2, &[0]),
+        row("held", "text", 3, &[]),
+        row("held", "guard", 3, &[]),
+        row("held", "guard.len() + got as usize", 2, &[0]),
+        // Inside the `async move` block, `text` is a field of the block's
+        // own state.
+        row("nested", "text", 3, &[0]),
+        row("nested", "first + leaf(2).await as usize", 2, &[0]),
     ];
     expected.sort();
     assert_eq!(observed, expected);
 
-    // Every ledger closes and nothing in this fixture was excluded.
+    // Every ledger closes. The excluded candidates are borrows the
+    // compiler makes for its own purposes in closures and in the code it
+    // generates for each `.await`.
     assert_eq!(artifact.ledgers.len(), artifact.base.bodies.len());
     for ledger in &artifact.ledgers {
         assert_eq!(ledger.visited, ledger.emitted + ledger.excluded);
-        assert_eq!(ledger.excluded, 0);
     }
+    assert_eq!(
+        artifact
+            .ledgers
+            .iter()
+            .map(|ledger| ledger.excluded)
+            .sum::<u64>(),
+        15
+    );
     assert_eq!(
         artifact
             .ledgers
             .iter()
             .map(|ledger| ledger.emitted)
             .sum::<u64>(),
-        26
+        42
     );
 }
 
@@ -342,10 +400,13 @@ fn pinned_compiler_reports_storage_and_drop_events() {
     )
     .expect("the candidate is a valid place-use file");
     let scoped = FIXTURE.find("pub fn scoped").expect("fixture has `scoped`") as u64;
+    let after = FIXTURE
+        .find("pub fn captures")
+        .expect("fixture has `captures`") as u64;
     let mut observed: Vec<_> = artifact
         .events
         .iter()
-        .filter(|event| event.declaration_start >= scoped)
+        .filter(|event| (scoped..after).contains(&event.declaration_start))
         .map(|event| {
             (
                 &FIXTURE[event.declaration_start as usize..event.declaration_end as usize],
@@ -390,6 +451,180 @@ fn pinned_compiler_reports_storage_and_drop_events() {
     }
 }
 
+/// What the pinned compiler reports for the captures of the closures in
+/// `captures` and of the async bodies, as (variable, mode, closure text).
+#[test]
+fn pinned_compiler_reports_closure_captures() {
+    let (bytes, trusted) = compile(prepare_uses);
+    let artifact = events::decode(
+        &bytes,
+        core::slice::from_ref(&trusted),
+        &EventLimits::local_test(),
+    )
+    .expect("the candidate is a valid place-use file");
+    let mut observed: Vec<_> = artifact
+        .captures
+        .iter()
+        .map(|capture| {
+            (
+                &FIXTURE[capture.declaration_start as usize..capture.declaration_end as usize],
+                capture.mode,
+                capture.path_len,
+                &FIXTURE[capture.use_start as usize..capture.use_end as usize],
+                FIXTURE[capture.closure_start as usize..capture.closure_end as usize]
+                    .lines()
+                    .next()
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    observed.sort_unstable();
+    let expected = vec![
+        // `bump` assigns to `count`: a mutable reference.
+        ("count", 4, 0, "count", "|| count += 1"),
+        // A `move` closure that uses one field captures that field by value.
+        ("pair", 1, 1, "pair.right", "move || pair.right"),
+        // An `async move` block takes what it uses by value.
+        ("text", 1, 0, "text", "async move { text.len() }"),
+        // `read` only reads `text`: a shared reference.
+        ("text", 2, 0, "text", "|| text.len()"),
+    ];
+    assert_eq!(observed, expected);
+    for ledger in &artifact.capture_ledgers {
+        assert_eq!(ledger.visited, ledger.emitted + ledger.excluded);
+    }
+
+    // The one `.await` of the fixture is a suspension point. The compiler
+    // places it at the `await` keyword: the operand has been evaluated by
+    // then, and the body suspends there.
+    let suspended: Vec<&str> = artifact
+        .suspensions
+        .iter()
+        .map(|point| &FIXTURE[point.start_byte as usize..point.end_byte as usize])
+        .collect();
+    assert_eq!(suspended, ["await"; 3]);
+    let operands: Vec<&str> = artifact
+        .suspensions
+        .iter()
+        .map(|point| {
+            let before = &FIXTURE[..point.start_byte as usize];
+            &before[before.rfind(' ').expect("an operand precedes `.await`") + 1..]
+        })
+        .collect();
+    assert_eq!(operands, ["leaf(1).", "inner.", "leaf(2)."]);
+    // Captures the compiler reports at spans of its own desugaring (the
+    // parameters of an `async fn`, taken by its generated body) are counted
+    // and excluded.
+    let excluded: u64 = artifact
+        .capture_ledgers
+        .iter()
+        .map(|ledger| ledger.excluded)
+        .sum();
+    assert_eq!(excluded, 3);
+    // The event ledgers count events and suspensions together.
+    for (body, ledger) in artifact.ledgers.iter().enumerate() {
+        let rows = artifact
+            .events
+            .iter()
+            .filter(|event| event.body as usize == body)
+            .count()
+            + artifact
+                .suspensions
+                .iter()
+                .filter(|point| point.body as usize == body)
+                .count();
+        assert_eq!(ledger.emitted, rows as u64);
+    }
+}
+
+/// A generator written with the unstable `yield` syntax suspends at each
+/// `yield`; the suspension is reported at the yield expression.
+#[test]
+fn a_source_level_yield_is_a_suspension_point() {
+    const GENERATOR: &str = "#![feature(coroutines, coroutine_trait, stmt_expr_attributes)]
+pub fn counter() -> impl core::ops::Coroutine<Yield = u32, Return = ()> {
+    #[coroutine]
+    || {
+        let held = String::new();
+        yield 1;
+        yield held.len() as u32;
+    }
+}
+";
+    let (bytes, trusted) = compile_source(GENERATOR, prepare_uses);
+    let artifact = events::decode(
+        &bytes,
+        core::slice::from_ref(&trusted),
+        &EventLimits::local_test(),
+    )
+    .expect("the candidate is a valid place-use file");
+    let suspended: Vec<&str> = artifact
+        .suspensions
+        .iter()
+        .map(|point| &GENERATOR[point.start_byte as usize..point.end_byte as usize])
+        .collect();
+    assert_eq!(suspended, ["yield 1", "yield held.len() as u32"]);
+}
+
+/// A `mut` binding is reported by its name, without the keyword.
+#[test]
+fn bindings_are_named_by_their_identifier() {
+    let (bytes, trusted) = compile(prepare_uses);
+    let artifact = events::decode(
+        &bytes,
+        core::slice::from_ref(&trusted),
+        &EventLimits::local_test(),
+    )
+    .expect("the candidate is a valid place-use file");
+    let names: std::collections::BTreeSet<&str> = artifact
+        .events
+        .iter()
+        .map(|event| &FIXTURE[event.declaration_start as usize..event.declaration_end as usize])
+        .collect();
+    assert!(names.iter().all(|name| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }));
+    for name in ["bump", "guard", "got", "read", "size", "taken"] {
+        assert!(names.contains(name), "{name} has storage events");
+    }
+
+    // The parameter `text` of the async function `held` is dropped in the
+    // generated body. Those drops are reported although the compiler marks
+    // their span as its `async` desugaring.
+    let held = FIXTURE
+        .find("pub async fn held")
+        .expect("fixture has `held`") as u64;
+    let mut parameter: Vec<_> = artifact
+        .events
+        .iter()
+        .filter(|event| {
+            event.declaration_start >= held
+                && &FIXTURE[event.declaration_start as usize..event.declaration_end as usize]
+                    == "text"
+        })
+        .map(|event| {
+            (
+                event.kind,
+                event.cleanup,
+                &FIXTURE[event.start_byte as usize..event.end_byte as usize],
+            )
+        })
+        .collect();
+    parameter.sort_unstable();
+    parameter.dedup();
+    assert_eq!(
+        parameter,
+        [
+            (EVENT_STORAGE_LIVE, 0, "text"),
+            (EVENT_STORAGE_DEAD, 0, "}"),
+            (EVENT_STORAGE_DEAD, 1, "}"),
+            (EVENT_DROP, 0, "}"),
+            (EVENT_DROP, 1, "}"),
+        ]
+    );
+}
+
 #[test]
 fn place_use_file_extends_the_site_file_without_changing_it() {
     let (use_bytes, trusted) = compile(prepare_uses);
@@ -411,7 +646,7 @@ fn place_use_file_extends_the_site_file_without_changing_it() {
         .is_err()
     );
     // The whole-local transfers of the fixture, as the site profile reports them.
-    assert_eq!(extended.base.sites.len(), 9);
+    assert_eq!(extended.base.sites.len(), 17);
     let plain = libcpg_rust_fact_wire::decode(
         &use_bytes,
         core::slice::from_ref(&trusted),

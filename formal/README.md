@@ -102,7 +102,10 @@ is written in the admitted source (U0); a Copy or Move of a whole local is
 never a place-use row, which keeps this profile disjoint from the site
 profile (U1); a compiler-made access (U2) and an unsupported or over-long
 path (U3) are never emitted; after any scan visited = emitted + excluded
-(U4) and the emitted count is the number of admitted candidates (U5).
+(U4) and the emitted count is the number of admitted candidates (U5). An
+event is emitted only for a whole source variable whose span and binding
+are in the admitted source (U6), and a capture only with a registered mode
+and three source ranges (U7).
 
 [`RustFactsUseJoin.v`](rocq/RustFactsUseJoin.v) models how place-use facts
 reach an analysis. An admitted row has a registered access and lies inside
@@ -124,14 +127,38 @@ drop event rows of a place-use file: reading a written event returns it
 (E0); an event is accepted exactly when its kind, flag and both ranges are
 valid (E1); two events never share a key (E2); a closing ledger accounts for
 every candidate (E3); and no frame list is both a place-use file and an
-event file (E4). The driver's admission rule for events is U6 of
-`RustFactsPlaceUse.v`.
+event file (E4). A capture row is accepted exactly when its mode and its
+three ranges are valid (E5), and capture rows round-trip with one closing
+ledger per body (E6). Suspension rows are counted in the event ledger of
+their body, so a ledger that counts only the events of a suspending body
+does not close (E7). The driver's admission rules for events and captures
+are U6 and U7 of `RustFactsPlaceUse.v`.
 
 [`RustFactsLifetimes.v`](rocq/RustFactsLifetimes.v) models how events reach
 an analysis: admission (L0); the four lists of a lifetime partition its
 events (L1); a lifetime holds exactly the events of its binding, and
 lifetimes of different bindings share none (L2); events for other text are
 attached to nothing (L3).
+
+[`RustFactsClosures.v`](rocq/RustFactsClosures.v) models captures and
+suspension points on the libcpg side. An admitted capture has a registered
+mode and three ranges inside the source (C0); an admitted suspension names
+a body and a range inside the source (C1); a capture is attached exactly
+when one closure node and one binding node were found, and attached and
+compiler-only captures partition the captures (C2); a variable is in scope
+across a suspension exactly when its declaration was complete before the
+suspension and no reported end of its scope precedes the end of the
+suspension (C3); the variables listed for a suspension are exactly the
+matched variables with an event in the suspending body that satisfy that
+rule (C4); and captures for other text are attached to nothing (C5).
+
+[`RustFactsChildScan.v`](rocq/RustFactsChildScan.v) models how the driver's
+supervisor lists the child processes of its own process. One pass over the
+per-thread child lists is stable, or observes that a thread exited during
+it, or fails. A returned list always comes from a stable pass within the
+bound, after only abandoned passes (Q0); passes that never stabilise within
+the bound are refused, not trusted (Q1); and a failed pass ends the attempt
+at once (Q2).
 
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state

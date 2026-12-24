@@ -487,7 +487,52 @@ fn kill_group(pid: u32) {
     }
 }
 
-fn direct_children() -> Result<Vec<i32>, PublicationReason> {
+/// How many times a scan of the process's children is repeated when a
+/// thread exits during it.
+const CHILD_SCAN_ATTEMPTS: usize = 16;
+
+/// The outcome of one pass over the per-thread child lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChildScan {
+    /// Every thread listed at the start of the pass was still present when
+    /// its child list was read.
+    Stable(Vec<i32>),
+    /// A thread exited during the pass. The kernel re-parents its children
+    /// to another thread of the process, possibly one already read, so the
+    /// lists read so far are not a consistent snapshot.
+    TaskExited,
+}
+
+/// Repeats `scan` until a pass is stable, at most [`CHILD_SCAN_ATTEMPTS`]
+/// times. A failed pass ends the attempt at once; passes that never
+/// stabilise are refused rather than trusted. Modelled by
+/// `formal/rocq/RustFactsChildScan.v` (invariants Q0 to Q2).
+///
+/// The published worker runs in a process with exactly one thread
+/// (`prepare_worker_scope` refuses anything else), where every pass is
+/// stable and this loop runs once. The retry matters for hosts with other
+/// threads, which today are this crate's unit tests. There, a thread that
+/// is still listed while it exits is not detected by this check; only the
+/// single-thread precondition rules that out.
+fn retry_unstable_scan(
+    mut scan: impl FnMut() -> Result<ChildScan, PublicationReason>,
+) -> Result<Vec<i32>, PublicationReason> {
+    for _ in 0..CHILD_SCAN_ATTEMPTS {
+        match scan()? {
+            ChildScan::Stable(children) => return Ok(children),
+            ChildScan::TaskExited => {}
+        }
+    }
+    Err(PublicationReason::CleanupUncertain)
+}
+
+/// Whether `error` says the thread whose entry was being read has exited.
+fn task_has_exited(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// One pass over `/proc/self/task/*/children`.
+fn scan_children_once() -> Result<ChildScan, PublicationReason> {
     // Adopted grandchildren can be reparented to the thread-group leader,
     // not necessarily the thread that spawned the worker. Scan every task.
     let mut children = Vec::new();
@@ -500,7 +545,18 @@ fn direct_children() -> Result<Vec<i32>, PublicationReason> {
             .map_err(|_| PublicationReason::CleanupUncertain)?
             .path()
             .join("children");
-        let names = small_text(&path, 4096).ok_or(PublicationReason::CleanupUncertain)?;
+        let mut bytes = Vec::new();
+        let read = File::open(&path).and_then(|file| file.take(4097).read_to_end(&mut bytes));
+        match read {
+            Ok(_) => {}
+            Err(error) if task_has_exited(&error) => return Ok(ChildScan::TaskExited),
+            Err(_) => return Err(PublicationReason::CleanupUncertain),
+        }
+        if bytes.len() > 4096 {
+            return Err(PublicationReason::CleanupUncertain);
+        }
+        let names =
+            core::str::from_utf8(&bytes).map_err(|_| PublicationReason::CleanupUncertain)?;
         for name in names.split_whitespace() {
             if children.len() >= 128 {
                 return Err(PublicationReason::CleanupUncertain);
@@ -515,7 +571,12 @@ fn direct_children() -> Result<Vec<i32>, PublicationReason> {
     }
     children.sort_unstable();
     children.dedup();
-    Ok(children)
+    Ok(ChildScan::Stable(children))
+}
+
+/// The child processes of this process, from a consistent scan.
+fn direct_children() -> Result<Vec<i32>, PublicationReason> {
+    retry_unstable_scan(scan_children_once)
 }
 
 fn prepare_worker_scope() -> Result<(), PublicationReason> {
@@ -631,6 +692,10 @@ fn supervise_worker_for_profile(
     timeout: Duration,
     profile: WireProfile,
 ) -> Result<Vec<u8>, PublicationReason> {
+    // Held until every exit path has killed and reaped this worker's
+    // process group; see `own_child_processes`.
+    #[cfg(test)]
+    let _children = crate::own_child_processes();
     prepare_worker_scope()?;
     let mut child = Command::new(executable)
         .arg(profile.worker_arg())
@@ -1544,6 +1609,193 @@ mod tests {
             Err(PublicationReason::InvalidOutput)
         );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    /// The three outcomes of one scan, for the properties below.
+    fn scan_outcome() -> impl Strategy<Value = Result<ChildScan, PublicationReason>> {
+        prop_oneof![
+            3 => Just(Ok(ChildScan::TaskExited)),
+            1 => prop::collection::vec(1_i32..1000, 0..4).prop_map(|c| Ok(ChildScan::Stable(c))),
+            1 => Just(Err(PublicationReason::CleanupUncertain)),
+        ]
+    }
+
+    /// Feeds `outcomes` to the retry loop in order and returns its result
+    /// with the number of scans it consumed.
+    fn run_scans(
+        outcomes: &[Result<ChildScan, PublicationReason>],
+    ) -> (Result<Vec<i32>, PublicationReason>, usize) {
+        let mut used = 0;
+        let result = retry_unstable_scan(|| {
+            let outcome = outcomes
+                .get(used)
+                .cloned()
+                .unwrap_or(Ok(ChildScan::TaskExited));
+            used += 1;
+            outcome
+        });
+        (result, used)
+    }
+
+    proptest! {
+        #[test]
+        fn prop_q0_children_come_only_from_a_stable_scan(
+            outcomes in prop::collection::vec(scan_outcome(), 0..40),
+        ) {
+            let (result, used) = run_scans(&outcomes);
+            if let Ok(children) = result {
+                prop_assert!(used <= CHILD_SCAN_ATTEMPTS);
+                prop_assert_eq!(&outcomes[used - 1], &Ok(ChildScan::Stable(children)));
+                for earlier in &outcomes[..used - 1] {
+                    prop_assert_eq!(earlier, &Ok(ChildScan::TaskExited));
+                }
+            }
+        }
+
+        #[test]
+        fn prop_q1_scans_that_never_stabilise_are_refused(
+            exits in CHILD_SCAN_ATTEMPTS..CHILD_SCAN_ATTEMPTS + 8,
+            children in prop::collection::vec(1_i32..1000, 0..4),
+        ) {
+            let mut outcomes = vec![Ok(ChildScan::TaskExited); exits];
+            outcomes.push(Ok(ChildScan::Stable(children)));
+            let (result, used) = run_scans(&outcomes);
+            prop_assert_eq!(result, Err(PublicationReason::CleanupUncertain));
+            prop_assert_eq!(used, CHILD_SCAN_ATTEMPTS);
+        }
+
+        #[test]
+        fn prop_q2_a_failed_scan_is_refused_at_once(
+            exits in 0..CHILD_SCAN_ATTEMPTS,
+            later in prop::collection::vec(scan_outcome(), 0..8),
+        ) {
+            let mut outcomes = vec![Ok(ChildScan::TaskExited); exits];
+            outcomes.push(Err(PublicationReason::WorkerFailure));
+            outcomes.extend(later);
+            let (result, used) = run_scans(&outcomes);
+            prop_assert_eq!(result, Err(PublicationReason::WorkerFailure));
+            prop_assert_eq!(used, exits + 1);
+        }
+    }
+
+    /// Regression test for the failure these invariants fix. Reading the
+    /// `children` file of a thread that has exited fails with "not found";
+    /// that used to be reported as `CleanupUncertain`, and is now
+    /// recognised as an unstable scan.
+    #[test]
+    fn a_vanished_thread_entry_is_recognised_as_an_exited_task() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            // SAFETY: gettid has no preconditions and cannot fail.
+            let thread_id = unsafe { libc::gettid() };
+            sender.send(thread_id).expect("report the thread ID");
+        })
+        .join()
+        .expect("the thread exits");
+        let thread_id = receiver.recv().expect("the thread reported its ID");
+        // `join` returns when the thread signals its exit; the kernel
+        // removes the entry shortly afterwards. Wait for that, bounded.
+        let path = format!("/proc/self/task/{thread_id}/children");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let error = loop {
+            match File::open(&path) {
+                Err(error) => break error,
+                Ok(_) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the entry of the exited thread never disappeared"
+                    );
+                    thread::sleep(POLL_STEP);
+                }
+            }
+        };
+        assert!(task_has_exited(&error), "{error:?}");
+        // Any other failure is not mistaken for an exited thread.
+        assert!(!task_has_exited(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+        assert!(!task_has_exited(&io::Error::from_raw_os_error(libc::EIO)));
+    }
+
+    /// The same failure end to end: threads start and exit while the scan
+    /// runs, and every scan still returns the true (empty) child set.
+    #[test]
+    fn child_scan_survives_threads_exiting_during_it() {
+        let _children = crate::own_child_processes();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        thread::spawn(|| {}).join().expect("a short-lived thread");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                });
+            }
+            let scanned: Vec<_> = (0..500).map(|_| direct_children()).collect();
+            stop.store(true, Ordering::Relaxed);
+            for children in scanned {
+                assert_eq!(children, Ok(Vec::new()));
+            }
+        });
+    }
+
+    /// Regression test for cross-test interference: supervisors on parallel
+    /// threads, interleaved with other child processes of this process,
+    /// must each see only their own worker. Before `own_child_processes`
+    /// existed, a supervisor's cleanup killed the other threads' children
+    /// and these calls failed with `CleanupUncertain` or a wrong outcome.
+    #[test]
+    fn concurrent_supervisors_do_not_disturb_each_others_children() {
+        let temporary = tempfile::tempdir().expect("a private temporary directory");
+        let crashing = temporary.path().join("crashing-worker");
+        fs::write(&crashing, b"#!/bin/sh\nkill -ABRT $$\n").expect("write the crashing worker");
+        fs::set_permissions(&crashing, fs::Permissions::from_mode(0o700))
+            .expect("make the crashing worker executable");
+        let failing = temporary.path().join("failing-worker");
+        fs::write(&failing, b"#!/bin/sh\nsleep 0.05\nexit 3\n").expect("write the failing worker");
+        fs::set_permissions(&failing, fs::Permissions::from_mode(0o700))
+            .expect("make the failing worker executable");
+        let source = temporary.path();
+        thread::scope(|scope| {
+            let mut threads = Vec::with_capacity(12);
+            for index in 0..8 {
+                let (worker, expected) = match index % 2 {
+                    0 => (&crashing, PublicationReason::AbnormalExit(libc::SIGABRT)),
+                    _ => (&failing, PublicationReason::WorkerFailure),
+                };
+                threads.push(scope.spawn(move || {
+                    for _ in 0..4 {
+                        assert_eq!(
+                            supervise_worker(
+                                worker,
+                                source,
+                                &CancellationToken::new(),
+                                Duration::from_secs(10),
+                            ),
+                            Err(expected)
+                        );
+                    }
+                }));
+            }
+            // Other owners of child processes, as the compile tests are.
+            for _ in 0..4 {
+                threads.push(scope.spawn(|| {
+                    for _ in 0..4 {
+                        let children = crate::own_child_processes();
+                        let status = Command::new("/bin/sh")
+                            .args(["-c", "sleep 0.05"])
+                            .status()
+                            .expect("run a short child process");
+                        drop(children);
+                        assert!(status.success(), "the child was not killed by a supervisor");
+                    }
+                }));
+            }
+            for handle in threads {
+                handle.join().expect("no supervisor disturbed another");
+            }
+        });
     }
 
     #[test]

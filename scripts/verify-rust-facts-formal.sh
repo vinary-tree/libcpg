@@ -22,9 +22,11 @@ models=(
     "RustFactsControlSummary|K|6|9|src/rustfacts/control_tests.rs|src/rustfacts/control.rs"
     "RustFactsStore|S|6|11|src/rustfacts/store_tests.rs|src/rustfacts/store.rs"
     "RustFactsUseWire|W|6|11|rust-facts/wire/tests/uses.rs|rust-facts/wire/src/uses.rs"
-    "RustFactsEventWire|E|5|7|rust-facts/wire/tests/events.rs|rust-facts/wire/src/events.rs"
-    "RustFactsPlaceUse|U|7|9|rust-facts/driver/tests/place_use.rs|rust-facts/driver/src/place_use.rs"
+    "RustFactsEventWire|E|8|12|rust-facts/wire/tests/events.rs|rust-facts/wire/src/events.rs"
+    "RustFactsPlaceUse|U|8|10|rust-facts/driver/tests/place_use.rs|rust-facts/driver/src/place_use.rs"
+    "RustFactsChildScan|Q|3|4|rust-facts/driver/src/publication.rs|rust-facts/driver/src/publication.rs"
     "RustFactsUseJoin|T|10|14|src/rustfacts/uses_tests.rs|src/rustfacts/uses.rs"
+    "RustFactsClosures|C|6|10|src/rustfacts/closures_tests.rs|src/rustfacts/closures.rs"
     "RustFactsLifetimes|L|4|7|src/rustfacts/lifetimes_tests.rs|src/rustfacts/lifetimes.rs"
 )
 

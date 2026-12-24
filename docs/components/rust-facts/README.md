@@ -375,6 +375,176 @@ Events are recorded only for variables written in the source. Compiler
 temporaries, drops of a part of a variable, and anything whose span lies in
 a macro expansion are counted in the per-body ledger as excluded.
 
+## Closures and async bodies
+
+Syntax shows that a closure mentions a variable. It does not show how the
+closure takes it, and it does not show which variables an async function
+still holds while it is suspended. The place-use file carries both.
+
+![The driver reads each closure's capture list and each suspension point; libcpg attaches captures to closure and variable nodes by exact byte range and lists the variables whose scope spans a suspension](../../diagrams/rust-facts-suspension-scope.svg)
+
+### What a closure captures
+
+A **capture** is one place a closure (or an async block) takes from the
+function around it. The compiler chooses the **capture mode** from how the
+closure uses the place:
+
+| Mode | Meaning | Example in the closure body |
+|---|---|---|
+| `ByValue` | the place is moved or copied into the closure | `move` closures; a value that is consumed |
+| `SharedRef` | the closure holds `&place` | `text.len()` |
+| `MutRef` | the closure holds `&mut place` | `count += 1` |
+| `UniqueRef` | the closure holds a reference that is immutable but exclusive; source code cannot write this kind | assigning through a captured `&mut` reference |
+
+A closure captures the smallest place it needs. A `move` closure that reads
+one field takes that field, not the whole variable; `path_len` counts the
+field and dereference steps from the variable to the captured place.
+
+```rust
+pub fn captures(mut count: u32, text: String, pair: Pair) -> usize {
+    let read = || text.len();
+    let mut bump = || count += 1;
+    bump();
+    let size = read();
+    let taken = move || pair.right;
+    size + taken().len() + count as usize
+}
+```
+
+| Closure | Captured variable | Mode | `path_len` | Use that caused it |
+|---|---|---|---|---|
+| `\|\| text.len()` | `text` | `SharedRef` | 0 | `text` |
+| `\|\| count += 1` | `count` | `MutRef` | 0 | `count` |
+| `move \|\| pair.right` | `pair` | `ByValue` | 1 | `pair.right` |
+
+An `async` block captures in the same way. In
+`let inner = async move { text.len() };` the block takes `text` by value,
+and the capture is attached to the block's node.
+
+`ingest_published_uses` returns the rows as `RustUseFacts::captures()`.
+`join_captures` attaches each one to two graph nodes:
+
+- the **closure node** (or `async` block node) whose byte range is exactly
+  the capture's closure range: the expression from its parameter list, or
+  from the `async` keyword, to the end of its body;
+- the **identifier node** whose byte range is exactly the captured
+  variable's binding.
+
+A capture is attached only when exactly one node has each range. Otherwise
+it is listed in `compiler_only()`. `captures_of(closure)` returns the
+captures of one closure.
+
+The generated body of an `async fn` also captures the function's
+parameters. The compiler reports those captures at spans it marks as its
+own desugaring, so the driver counts them as excluded: they are the
+parameters, always taken by value.
+
+### Where an async body may suspend
+
+A **suspension point** is a place where an async body may return control
+to its caller and be resumed later. In source code it is an `.await`; in a
+generator it is a `yield`. The compiler represents both as a `yield`
+terminator, and the driver records one row for each.
+
+For `expr.await` the row's range is the `await` keyword. The operand has
+been evaluated by then, and that is where the body suspends.
+`join_suspensions` attaches each suspension to the await node that ends at
+the same byte, when exactly one await node and one suspension end there.
+
+**Resumption and cancellation.** A suspended body ends in one of two
+ways: it is resumed, or it is dropped while suspended (cancelled). Both
+are represented directly, in the control-flow facts: each `yield`
+terminator has a `YieldResume` edge and, when the body has anything to
+clean up, a `YieldDrop` edge to the code that runs on cancellation (see
+the [control profile](../../../rust-facts/wire/docs/control-v2.md)). The
+suspension rows described here add the source position of each suspension
+and are carried in the place-use file. The state numbers and the stored
+fields of the compiled state machine are not reported: the compiler
+creates them in a later phase than the one the driver reads.
+
+### Which variables are in scope across a suspension
+
+A value that an async function holds while suspended stays alive for an
+unbounded time: until the function is resumed, or dropped. For a lock
+guard or a transaction handle that is usually a defect.
+`variables_in_scope_across_suspensions` lists, for every suspension, the
+variables in scope across it, and says whether each needs dropping.
+
+```rust
+pub async fn held(text: String) -> usize {
+    let guard = text.clone();
+    let got = leaf(1).await;
+    guard.len() + got as usize
+}
+```
+
+```text
+ line                              text     guard    got
+ pub async fn held(text: String)   ┬ live
+ let guard = text.clone();         │        ┬ live
+ let got = leaf(1).await;          ┿━━━━━━━━┿━━━━━━━━┯━━  suspension
+                                   │        │        │ initialised after it
+ guard.len() + got as usize        │        │        │
+ }                                 ┴ drop   ┴ drop   ┴ dead
+```
+
+The result for the one suspension is `text` and `guard`, both with
+`needs_drop` set: each owns a `String`. `got` is not listed.
+
+**The rule.** Write `$`d`$` for the byte offset one past the statement that
+declares the variable, `$`[s, e)`$` for the byte range of the suspension,
+and `$`E`$` for the set of end offsets of the storage-end and drop events
+the compiler reported for the variable in the suspending body. The
+variable is in scope across the suspension when
+
+```math
+d \le s \quad\wedge\quad \bigl(E = \emptyset \;\vee\; e \le \max E\bigr).
+```
+
+Three points explain its shape:
+
+- **`$`d`$` is the end of the declaring statement, not of the name.** The
+  compiler makes a variable's storage live before it evaluates the
+  initialiser. In `let got = leaf(1).await;` the storage of `got` is live
+  across the await, but `got` holds nothing until the await completes.
+  Measuring from the end of the statement leaves it out. A parameter has
+  no declaring statement; its name is used.
+- **Only events in the suspending body count.** The parameter `text` of an
+  `async fn` has events in the outer function and in the generated body.
+  Only the generated body suspends.
+- **No reported end means the scope is still open.** `$`E = \emptyset`$`
+  keeps the variable listed rather than dropping it silently.
+
+`needs_drop` is set when the compiler emits a drop for the variable in
+that body. A `usize` is in scope but needs no drop; a guard does.
+
+**What the rule does not know.** It reads storage, not values. A variable
+whose value was moved out before the suspension is still listed, because
+its storage is still live:
+
+```rust
+pub async fn nested(text: String) -> usize {
+    let inner = async move { text.len() };
+    let first = inner.await;
+    let guard = String::new();
+    drop(guard);
+    first + leaf(2).await as usize
+}
+```
+
+| Await | Listed | Still holds a value there? |
+|---|---|---|
+| `inner.await` | `inner`, `text` | `inner` is the future being awaited; `text` was moved into the block |
+| `leaf(2).await` | `first`, `guard`, `inner`, `text` | only `first`: `guard` was dropped by `drop(guard)`, `inner` was consumed by its await, `text` was moved into the block |
+
+So the result is an upper bound: every variable that holds a value across
+the suspension is listed, and some listed variables no longer hold one.
+Deciding that a variable was moved on every path to the suspension needs
+the control-flow facts and the Move facts together; that refinement is not
+part of this query. The exact set of values a coroutine stores across each
+suspension exists in the compiler only after borrow checking, and the
+driver reads the compiler's representation before that phase.
+
 ## Holding facts for many files
 
 A caller that analyses many files keeps one `FactStore`. It has two indexes,
@@ -496,10 +666,12 @@ written statement of the invariant.
 | [`RustFactsControlSummary.v`](../../../formal/rocq/RustFactsControlSummary.v) | K0–K5: exact counts, the no-unwind claim is sound and complete, call classes partition the terminators, order independence, no summary for an unmatched function | `src/rustfacts/control_tests.rs` |
 | [`RustFactsStore.v`](../../../formal/rocq/RustFactsStore.v) | S0–S5: a lookup returns exactly the inserted compilations of the queried text, insertion is idempotent and order-independent, unknown text finds nothing, entries are distinct | `src/rustfacts/store_tests.rs` |
 | [`RustFactsUseWire.v`](../../../formal/rocq/RustFactsUseWire.v) | W0–W5: the place-use row layout and acceptance rule | `rust-facts/wire/tests/uses.rs` |
-| [`RustFactsPlaceUse.v`](../../../formal/rocq/RustFactsPlaceUse.v) | U0–U5: the driver's admission rule and per-body count | `rust-facts/driver/tests/place_use.rs` |
+| [`RustFactsPlaceUse.v`](../../../formal/rocq/RustFactsPlaceUse.v) | U0–U7: the driver's admission rules for place uses, events and captures, and the per-body count | `rust-facts/driver/tests/place_use.rs` |
 | [`RustFactsUseJoin.v`](../../../formal/rocq/RustFactsUseJoin.v) | T0–T9: admission, the field-path pairing condition, one-to-one pairing, only a matched field Copy marks an operand copied, other text matches nothing, disjoint paths do not overlap, refutation needs one local, receiver-mode rule | `src/rustfacts/uses_tests.rs` |
-| [`RustFactsEventWire.v`](../../../formal/rocq/RustFactsEventWire.v) | E0–E4: the event row layout and acceptance rule | `rust-facts/wire/tests/events.rs` |
+| [`RustFactsEventWire.v`](../../../formal/rocq/RustFactsEventWire.v) | E0–E7: the event, capture and suspension row layouts and acceptance rules | `rust-facts/wire/tests/events.rs` |
 | [`RustFactsLifetimes.v`](../../../formal/rocq/RustFactsLifetimes.v) | L0–L3: event admission, each event in exactly one list, a lifetime holds exactly the events of its binding, other text matches nothing | `src/rustfacts/lifetimes_tests.rs` |
+| [`RustFactsClosures.v`](../../../formal/rocq/RustFactsClosures.v) | C0–C5: capture and suspension admission, a capture is attached or compiler-only, the in-scope rule, the listed variables are exactly those in scope, other text matches nothing | `src/rustfacts/closures_tests.rs` |
+| [`RustFactsChildScan.v`](../../../formal/rocq/RustFactsChildScan.v) | Q0–Q2: the supervisor's child-process list comes only from a stable scan, within a bound | `rust-facts/driver/src/publication.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
 (`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check

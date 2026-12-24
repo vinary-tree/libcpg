@@ -135,15 +135,20 @@ mod with_parser {
         let join =
             join_variable_lifetimes(&cpg, &facts).expect("facts describe the graph's source");
         let scoped = SOURCE.find("pub fn scoped").expect("fixture has `scoped`");
+        let after = SOURCE
+            .find("pub fn captures")
+            .expect("fixture has `captures`");
+        let in_scoped = |start: usize| scoped < start && start < after;
         let mut observed: Vec<_> = join
             .lifetimes()
             .iter()
             .filter(|lifetime| {
-                cpg.node(lifetime.declaration)
-                    .expect("node exists")
-                    .range
-                    .start as usize
-                    > scoped
+                in_scoped(
+                    cpg.node(lifetime.declaration)
+                        .expect("node exists")
+                        .range
+                        .start as usize,
+                )
             })
             .map(|lifetime| {
                 (
@@ -180,8 +185,9 @@ mod with_parser {
                 .iter()
                 .find(|lifetime| {
                     name(&cpg, lifetime.declaration) == wanted
-                        && cpg.node(lifetime.declaration).expect("node").range.start as usize
-                            > scoped
+                        && in_scoped(
+                            cpg.node(lifetime.declaration).expect("node").range.start as usize,
+                        )
                 })
                 .expect("variable is matched");
             lifetime

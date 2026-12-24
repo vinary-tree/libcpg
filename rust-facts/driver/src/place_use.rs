@@ -6,7 +6,7 @@
 //! observations from Built MIR and counts every candidate as either emitted
 //! or excluded.
 
-use libcpg_rust_fact_wire::events::PlaceEvent;
+use libcpg_rust_fact_wire::events::{Capture, PlaceEvent, Suspension};
 use libcpg_rust_fact_wire::uses::{
     ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW, ACCESS_TWO_PHASE_MUT_BORROW,
     MAX_PATH, PATH_CONSTANT_INDEX, PATH_DEREF, PATH_DOWNCAST_BASE, PATH_DOWNCAST_LIMIT,
@@ -130,6 +130,38 @@ pub struct UseRows {
     pub events: Vec<PlaceEvent>,
     /// One event ledger per scanned body.
     pub event_ledgers: Vec<UseLedger>,
+    /// Emitted suspension points, in scan order; counted in
+    /// `event_ledgers`.
+    pub suspensions: Vec<Suspension>,
+    /// Emitted captures, in scan order.
+    pub captures: Vec<Capture>,
+    /// One capture ledger per scanned body.
+    pub capture_ledgers: Vec<UseLedger>,
+}
+
+/// What the scanner observed about one variable a closure or async body
+/// captures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapturePredicate {
+    /// The capture is by value or by one of the three reference kinds.
+    pub mode_supported: bool,
+    /// The use that caused the capture is a non-empty range of the
+    /// admitted source file, outside any macro expansion.
+    pub use_bounded: bool,
+    /// The variable's binding is such a range.
+    pub binding_bounded: bool,
+    /// The closure expression or async body is such a range.
+    pub closure_bounded: bool,
+}
+
+/// Whether a capture is emitted as a row. Every capture that is not
+/// emitted is counted as excluded.
+#[must_use]
+pub const fn classify_capture(predicate: CapturePredicate) -> bool {
+    predicate.mode_supported
+        && predicate.use_bounded
+        && predicate.binding_bounded
+        && predicate.closure_bounded
 }
 
 /// What the scanner observed about one storage marker or drop.

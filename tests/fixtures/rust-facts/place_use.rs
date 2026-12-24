@@ -81,3 +81,30 @@ pub fn scoped(flag: bool) -> usize {
     }
     length + guard.0.len()
 }
+
+pub fn captures(mut count: u32, text: String, pair: Pair) -> usize {
+    let read = || text.len();
+    let mut bump = || count += 1;
+    bump();
+    let size = read();
+    let taken = move || pair.right;
+    size + taken().len() + count as usize
+}
+
+pub async fn leaf(value: u32) -> u32 {
+    value + 1
+}
+
+pub async fn held(text: String) -> usize {
+    let guard = text.clone();
+    let got = leaf(1).await;
+    guard.len() + got as usize
+}
+
+pub async fn nested(text: String) -> usize {
+    let inner = async move { text.len() };
+    let first = inner.await;
+    let guard = String::new();
+    drop(guard);
+    first + leaf(2).await as usize
+}

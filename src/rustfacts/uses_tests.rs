@@ -337,21 +337,26 @@ pub(crate) mod with_parser {
             [
                 ("first", PlaceAccess::SharedBorrow),
                 ("first", PlaceAccess::SharedBorrow),
+                ("guard", PlaceAccess::SharedBorrow),
                 ("inner", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::TwoPhaseMutBorrow),
                 ("last", PlaceAccess::SharedBorrow),
                 ("name", PlaceAccess::SharedBorrow),
+                // Calling the closure `read` borrows the closure itself.
+                ("read", PlaceAccess::SharedBorrow),
                 ("rest", PlaceAccess::SharedBorrow),
+                ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
             ]
         );
         // The rest are compiler temporaries, reborrows through a reference,
-        // and uses through a variant, an index or a slice pattern, which
-        // have no syntactic move to pair with.
-        assert_eq!(join.compiler_only().len(), 13);
+        // uses through a variant, an index or a slice pattern, the borrows
+        // that creating and calling a closure make, and accesses through a
+        // closure's environment. None has a syntactic move to pair with.
+        assert_eq!(join.compiler_only().len(), 26);
         for step in [
             PathStep::Variant(0),
             PathStep::Variant(1),
@@ -447,12 +452,14 @@ pub(crate) mod with_parser {
             [
                 ("first.len()", PlaceAccess::SharedBorrow),
                 ("first.len()", PlaceAccess::SharedBorrow),
+                ("guard.len()", PlaceAccess::SharedBorrow),
                 ("inner.len()", PlaceAccess::SharedBorrow),
                 ("items.len()", PlaceAccess::SharedBorrow),
                 ("items.push(1)", PlaceAccess::TwoPhaseMutBorrow),
                 ("last.len()", PlaceAccess::SharedBorrow),
                 ("name.len()", PlaceAccess::SharedBorrow),
                 ("rest.len()", PlaceAccess::SharedBorrow),
+                ("text.clone()", PlaceAccess::SharedBorrow),
                 ("text.len()", PlaceAccess::SharedBorrow),
                 ("text.len()", PlaceAccess::SharedBorrow),
                 ("text.len()", PlaceAccess::SharedBorrow),

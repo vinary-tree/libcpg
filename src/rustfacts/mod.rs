@@ -33,6 +33,7 @@ use libcpg_rust_fact_wire::{decode, Site, TrustedSource};
 
 pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
+mod closures;
 mod control;
 mod join;
 mod lifetimes;
@@ -42,6 +43,12 @@ mod uses;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
+pub use closures::{
+    admit_capture, admit_suspension, declaring_statement_end, join_captures, join_suspensions,
+    place_capture, scope_spans_suspension, variables_in_scope_across_suspensions, CaptureFact,
+    CaptureJoin, CaptureMatch, CaptureMode, ScopeAcrossSuspension, SuspensionFact, SuspensionJoin,
+    SuspensionMatch,
+};
 pub use control::{
     control_summary, ingest_published_control, join_bodies, join_calls, summarize_terminators,
     BodyControl, BodyJoin, CallClass, CallFact, CallJoin, ControlIngestPolicy, ControlWireLimits,
@@ -64,6 +71,8 @@ pub use uses::{
     UseWireLimits,
 };
 
+#[cfg(test)]
+mod closures_tests;
 #[cfg(test)]
 mod control_tests;
 #[cfg(test)]

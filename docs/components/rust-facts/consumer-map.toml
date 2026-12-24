@@ -81,13 +81,13 @@ change = "a user method merely named `lock` no longer forms a lock-order edge; g
 [[consumer]]
 api = "may_happen_in_parallel"
 facts = "coroutine: suspension points"
-status = "needs-family"
-entry = ""
+status = "available"
+entry = "rustfacts::join_suspensions"
 change = "suspension points of async functions come from the compiler's yield terminators"
 
 [[consumer]]
 api = "atomicity_candidates"
 facts = "coroutine plus drop and storage"
-status = "needs-family"
-entry = ""
-change = "a guard held across a suspension point is reported from compiler facts"
+status = "available"
+entry = "rustfacts::variables_in_scope_across_suspensions"
+change = "a variable in scope across a suspension point is reported from compiler facts, with whether it needs dropping"

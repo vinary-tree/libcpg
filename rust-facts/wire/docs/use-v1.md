@@ -148,9 +148,17 @@ more frame tags, after the place-use frames. The module is
 |---|---|---|
 | `0x8003` | one event row, 56 bytes | any |
 | `0x8004` | one event ledger, 32 bytes, same layout as the use ledger | exactly one per body |
+| `0x8005` | one capture row, 64 bytes | any |
+| `0x8006` | one capture ledger, 32 bytes, same layout as the use ledger | exactly one per body |
+| `0x8007` | one suspension row, 24 bytes | any |
 
-A file with event frames is refused by `uses::decode`, and a file without
-event ledgers is refused by `events::decode`.
+Frames appear in ascending tag order. A file with any of these frames is
+refused by `uses::decode`, and a file without one event ledger and one
+capture ledger per body is refused by `events::decode`.
+
+The event ledger of a body counts its event rows **and** its suspension
+rows: both are candidates found while walking the body's blocks. The
+capture ledger counts the entries of the body's capture list.
 
 ### Event row (56 bytes, little-endian)
 
@@ -175,5 +183,53 @@ variable's name in its declaration; a reader uses it to find the variable.
 A drop row is taken from MIR before drop elaboration: the variable is
 dropped there only if it still holds a value.
 
-Formal model: `formal/rocq/RustFactsEventWire.v` (E0 to E4); property tests
+### Capture row (64 bytes, little-endian)
+
+A **capture** is one place that a closure or an async block takes from its
+surroundings. The compiler decides, from how the closure uses the place,
+whether it takes the place by value or by reference, and whether it takes
+the whole variable or only a field of it.
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body: the closure's own body |
+| 4 | 4 | index | position in the closure's capture list |
+| 8 | 4 | source | 0 |
+| 12 | 1 | mode | 1 by value, 2 shared reference, 3 unique reference, 4 mutable reference |
+| 13 | 1 | path length | number of field or dereference steps from the variable to the captured place |
+| 14 | 2 | reserved | 0 |
+| 16 | 8 | use start | `start < end <= source length` |
+| 24 | 8 | use end | |
+| 32 | 8 | binding start | `start < end <= source length` |
+| 40 | 8 | binding end | |
+| 48 | 8 | closure start | `start < end <= source length` |
+| 56 | 8 | closure end | |
+
+The key `(body, index)` is unique. The use range is the expression inside
+the closure that caused the capture; the binding range is the captured
+variable's name in its declaration; the closure range is the closure
+expression from its parameter list to the end of its body.
+
+A **unique reference** (mode 3) cannot be written in source code. The
+compiler uses it when a closure assigns through a captured `&mut`
+reference: the closure needs exclusive access to the reference without
+being allowed to change where it points.
+
+### Suspension row (24 bytes, little-endian)
+
+A **suspension** is a point where an async body or a generator may hand
+control back to its caller and be resumed later: an `.await` or a `yield`.
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body: the suspending body |
+| 4 | 4 | basic block | the block that ends with the suspension |
+| 8 | 8 | start byte | `start < end <= source length` |
+| 16 | 8 | end byte | |
+
+The key `(body, basic block)` is unique. For `expr.await` the range is the
+`await` keyword: the operand has been evaluated by then. For `yield expr`
+it is the yield expression.
+
+Formal model: `formal/rocq/RustFactsEventWire.v` (E0 to E7); property tests
 in `tests/events.rs`.

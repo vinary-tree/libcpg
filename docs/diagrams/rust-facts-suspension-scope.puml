@@ -1,0 +1,56 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title Closure captures and "in scope across a suspension", from compiler facts
+
+|Pinned driver|
+start
+:For each closure or async block:\nread the compiler's capture list; <<#DBE4FF>>
+:For each block ending in `yield`:\nrecord the suspension point; <<#DBE4FF>>
+:Count every candidate in a per-body ledger\nas emitted or excluded; <<#DBE4FF>>
+:Publish capture rows (0x8005), capture ledgers (0x8006)\nand suspension rows (0x8007) in the place-use file; <<#DBE4FF>>
+
+|rustfacts::ingest_published_uses|
+if (receipt, wire rows and every range\nvalid for this exact source?) then (no)
+  :RustFactError; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:RustUseFacts: captures(), suspensions(), events(); <<#C3FAE8>>
+
+|rustfacts::join_captures|
+if (graph carries the source\nthe facts describe?) then (no)
+  :JoinRefusal; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Closure node = the one closure node\nwith exactly the capture's closure range; <<#E5DBFF>>
+:Variable node = the one identifier node\nwith exactly the capture's binding range; <<#E5DBFF>>
+if (both found?) then (yes)
+  :CaptureMatch: closure, variable, mode; <<#C3FAE8>>
+else (no)
+  :compiler-only capture; <<#F1F3F5>>
+endif
+
+|rustfacts::variables_in_scope_across_suspensions|
+:For each suspension and each matched variable\nwith an event in the suspending body; <<#FFF3BF>>
+:declared = end of the variable's\ndeclaring statement; <<#FFF3BF>>
+:scope end = last storage-dead or drop point\nreported in that body, if any; <<#FFF3BF>>
+if (declared <= suspension start and\nsuspension end <= scope end?) then (yes)
+  :ScopeAcrossSuspension:\nvariable, suspension, needs_drop; <<#B2F2BB>>
+else (no)
+  :not listed; <<#F1F3F5>>
+endif
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#DBE4FF> | produced by the compiler driver |
+  | <#E5DBFF> | exact-range pairing |
+  | <#FFF3BF> | the scope rule |
+  | <#C3FAE8> | verified intermediate value |
+  | <#B2F2BB> | result valid for this build only |
+  | <#F1F3F5> | recorded, attached to nothing |
+  | <#FFC9C9> | typed refusal, nothing returned |
+end legend
+@enduml

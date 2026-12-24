@@ -5,8 +5,8 @@
 
 use super::control::{ControlClosure, ControlRows};
 use super::place_use::{
-    PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, UseRows, classify_place_event,
-    classify_place_use, count_candidate, wire_path,
+    CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, UseRows,
+    classify_capture, classify_place_event, classify_place_use, count_candidate, wire_path,
 };
 use super::{
     DriverError, FirstSiteObservations, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256,
@@ -14,7 +14,8 @@ use super::{
     SiteOperand, SitePredicate, SourceSnapshot, classify_first_site, complete_first_site,
 };
 use libcpg_rust_fact_wire::events::{
-    EVENT_DROP, EVENT_STORAGE_DEAD, EVENT_STORAGE_LIVE, EventArtifact, EventLimits, PlaceEvent,
+    CAPTURE_BY_VALUE, CAPTURE_MUT_REF, CAPTURE_SHARED_REF, CAPTURE_UNIQUE_REF, Capture, EVENT_DROP,
+    EVENT_STORAGE_DEAD, EVENT_STORAGE_LIVE, EventArtifact, EventLimits, PlaceEvent, Suspension,
 };
 use libcpg_rust_fact_wire::uses::{PlaceUse, UseArtifact, UseLedger};
 use libcpg_rust_fact_wire::{
@@ -129,6 +130,34 @@ pub(crate) fn local_source_range(
     if span.is_dummy() || !span.ctxt().is_root() {
         return None;
     }
+    file_range(tcx, snapshot, span)
+}
+
+/// Like [`local_source_range`], and additionally accepts a span the
+/// compiler marks as its own desugaring of kind `accepted` directly over
+/// user code. Such a span is not a macro expansion: its bytes are text the
+/// user wrote (the `await` keyword, or the body of an `async fn`).
+fn desugared_source_range(
+    tcx: TyCtxt<'_>,
+    snapshot: &SourceSnapshot,
+    span: rustc_span::Span,
+    accepted: rustc_span::DesugaringKind,
+) -> Option<(u64, u64)> {
+    let expansion = span.ctxt().outer_expn_data();
+    if span.is_desugaring(accepted) && expansion.call_site.ctxt().is_root() && !span.is_dummy() {
+        file_range(tcx, snapshot, span)
+    } else {
+        local_source_range(tcx, snapshot, span)
+    }
+}
+
+/// The byte range of `span` in the admitted source file, whatever its
+/// expansion context. Callers decide which contexts they accept.
+fn file_range(
+    tcx: TyCtxt<'_>,
+    snapshot: &SourceSnapshot,
+    span: rustc_span::Span,
+) -> Option<(u64, u64)> {
     let file = tcx.sess.source_map().lookup_source_file(span.lo());
     if !matches!(&file.name, FileName::Real(name) if name.local_path() == Some(snapshot.path.as_path()))
     {
@@ -196,13 +225,23 @@ pub(crate) fn scan(
             rows.event_ledgers
                 .try_reserve(1)
                 .map_err(|_| DriverError::ResourceLimit)?;
-            for ledgers in [&mut rows.ledgers, &mut rows.event_ledgers] {
+            rows.capture_ledgers
+                .try_reserve(1)
+                .map_err(|_| DriverError::ResourceLimit)?;
+            for ledgers in [
+                &mut rows.ledgers,
+                &mut rows.event_ledgers,
+                &mut rows.capture_ledgers,
+            ] {
                 ledgers.push(UseLedger {
                     body: body_id,
                     visited: 0,
                     emitted: 0,
                     excluded: 0,
                 });
+            }
+            if tcx.is_closure_like(owner.to_def_id()) {
+                total_place_uses = record_captures(tcx, snapshot, rows, owner, total_place_uses)?;
             }
         }
         let mir = tcx.mir_built(owner).borrow();
@@ -326,6 +365,18 @@ pub(crate) fn scan(
                 });
             }
             if let (Some(rows), Some(terminator)) = (&mut uses, &block.terminator)
+                && let rustc_middle::mir::TerminatorKind::Yield { .. } = &terminator.kind
+            {
+                total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                record_suspension(
+                    tcx,
+                    snapshot,
+                    rows,
+                    terminator.source_info.span,
+                    (body_id, basic_block),
+                )?;
+            }
+            if let (Some(rows), Some(terminator)) = (&mut uses, &block.terminator)
                 && let rustc_middle::mir::TerminatorKind::Drop { place, .. } = &terminator.kind
             {
                 total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
@@ -360,6 +411,133 @@ pub(crate) fn scan(
     })
 }
 
+/// Counts one suspension point (a `yield` terminator) in the current
+/// body's event ledger and appends its row when it has a source range.
+///
+/// The compiler places the suspension of `expr.await` at the `await`
+/// keyword and marks that span as desugared; its bytes are still text the
+/// user wrote, so that one context is accepted. Anything inside a macro
+/// expansion is excluded.
+#[inline(never)]
+fn record_suspension(
+    tcx: TyCtxt<'_>,
+    snapshot: &SourceSnapshot,
+    rows: &mut UseRows,
+    span: rustc_span::Span,
+    (body, basic_block): (u32, u32),
+) -> Result<(), DriverError> {
+    let range = desugared_source_range(tcx, snapshot, span, rustc_span::DesugaringKind::Await)
+        .filter(|(start, end)| start < end);
+    let ledger = rows
+        .event_ledgers
+        .last_mut()
+        .ok_or(DriverError::StructuralEncoding)?;
+    *ledger = count_candidate(*ledger, range.is_some()).ok_or(DriverError::ResourceLimit)?;
+    if let Some((start_byte, end_byte)) = range {
+        rows.suspensions
+            .try_reserve(1)
+            .map_err(|_| DriverError::ResourceLimit)?;
+        rows.suspensions.push(Suspension {
+            body,
+            basic_block,
+            start_byte,
+            end_byte,
+        });
+    }
+    Ok(())
+}
+
+/// Counts every variable the closure or async body `owner` captures in the
+/// current body's capture ledger and appends a row for each admitted one.
+/// Returns the updated candidate count.
+///
+/// Kept out of line for the same stack reason as [`record_place_event`].
+#[inline(never)]
+fn record_captures(
+    tcx: TyCtxt<'_>,
+    snapshot: &SourceSnapshot,
+    rows: &mut UseRows,
+    owner: rustc_span::def_id::LocalDefId,
+    mut candidates: usize,
+) -> Result<usize, DriverError> {
+    let non_empty = |span: rustc_span::Span| {
+        local_source_range(tcx, snapshot, span).filter(|(start, end)| start < end)
+    };
+    // The node's own span is only the `|args|` header; extend it over the body.
+    let header = tcx.hir_span(tcx.local_def_id_to_hir_id(owner));
+    let closure_range = non_empty(header.to(tcx.hir_body_owned_by(owner).value.span));
+    let body = rows
+        .capture_ledgers
+        .last()
+        .ok_or(DriverError::StructuralEncoding)?
+        .body;
+    for (index, captured) in tcx.closure_captures(owner).iter().enumerate() {
+        candidates = checked_next(candidates, OBSERVED_USE_CAP)?;
+        let mode = match captured.info.capture_kind {
+            rustc_middle::ty::UpvarCapture::ByValue => Some(CAPTURE_BY_VALUE),
+            rustc_middle::ty::UpvarCapture::ByRef(kind) => Some(match kind {
+                rustc_middle::ty::BorrowKind::Immutable => CAPTURE_SHARED_REF,
+                rustc_middle::ty::BorrowKind::UniqueImmutable => CAPTURE_UNIQUE_REF,
+                rustc_middle::ty::BorrowKind::Mutable => CAPTURE_MUT_REF,
+            }),
+            rustc_middle::ty::UpvarCapture::ByUse => None,
+        };
+        let use_range = non_empty(captured.get_path_span(tcx));
+        let binding_range = non_empty(captured.var_ident.span);
+        let admitted = classify_capture(CapturePredicate {
+            mode_supported: mode.is_some(),
+            use_bounded: use_range.is_some(),
+            binding_bounded: binding_range.is_some(),
+            closure_bounded: closure_range.is_some(),
+        });
+        let ledger = rows
+            .capture_ledgers
+            .last_mut()
+            .ok_or(DriverError::StructuralEncoding)?;
+        *ledger = count_candidate(*ledger, admitted).ok_or(DriverError::ResourceLimit)?;
+        let (
+            true,
+            Some(mode),
+            Some((use_start, use_end)),
+            Some((declaration_start, declaration_end)),
+            Some((closure_start, closure_end)),
+        ) = (admitted, mode, use_range, binding_range, closure_range)
+        else {
+            continue;
+        };
+        rows.captures
+            .try_reserve(1)
+            .map_err(|_| DriverError::ResourceLimit)?;
+        rows.captures.push(Capture {
+            body,
+            index: u32::try_from(index).map_err(|_| DriverError::ResourceLimit)?,
+            source_id: 0,
+            mode,
+            path_len: u8::try_from(captured.place.projections.len()).unwrap_or(u8::MAX),
+            use_start,
+            use_end,
+            declaration_start,
+            declaration_end,
+            closure_start,
+            closure_end,
+        });
+    }
+    Ok(candidates)
+}
+
+/// The range of the name in a binding pattern: the identifier the pattern
+/// ends with (`bump` in `mut bump`). `None` when the pattern does not end
+/// with an identifier (`whole @ Some(_)`).
+pub(crate) fn binding_identifier(source: &[u8], (start, end): (u64, u64)) -> Option<(u64, u64)> {
+    let pattern = source.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?;
+    let name = pattern
+        .iter()
+        .rev()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+        .count();
+    (name > 0).then(|| (end - name as u64, end))
+}
+
 /// Counts one storage marker or drop in the current body's event ledger
 /// and, when the admission rule accepts it, appends its row.
 ///
@@ -377,12 +555,20 @@ fn record_place_event<'tcx>(
 ) -> Result<(), DriverError> {
     let declaration = &mir.local_decls[local];
     let non_empty = |range: Option<(u64, u64)>| range.filter(|(start, end)| start < end);
-    let event_range = non_empty(local_source_range(tcx, snapshot, span));
+    // The parameters of an `async fn` are dropped, in its generated body,
+    // at a span the compiler marks as the `async` desugaring of that body.
+    let event_range = non_empty(desugared_source_range(
+        tcx,
+        snapshot,
+        span,
+        rustc_span::DesugaringKind::Async,
+    ));
     let declaration_range = non_empty(local_source_range(
         tcx,
         snapshot,
         declaration.source_info.span,
-    ));
+    ))
+    .and_then(|range| binding_identifier(snapshot.bytes(), range));
     let admitted = classify_place_event(PlaceEventPredicate {
         user_variable: declaration.is_user_variable(),
         whole_local,
@@ -725,6 +911,9 @@ fn encode_place_uses(
             },
             events: rows.events,
             ledgers: rows.event_ledgers,
+            suspensions: rows.suspensions,
+            captures: rows.captures,
+            capture_ledgers: rows.capture_ledgers,
         },
         &[trusted],
         &EventLimits::local_test(),
