@@ -5,14 +5,18 @@
 
 use super::control::{ControlClosure, ControlRows};
 use super::place_use::{
-    PathStep, PlaceUsePredicate, UseAccess, UseRows, classify_place_use, count_candidate, wire_path,
+    PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, UseRows, classify_place_event,
+    classify_place_use, count_candidate, wire_path,
 };
 use super::{
     DriverError, FirstSiteObservations, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256,
     PINNED_RUSTC_SHA256, PINNED_SYSROOT, PINNED_VERSION, PreparedCompilation, SOURCE_CAP,
     SiteOperand, SitePredicate, SourceSnapshot, classify_first_site, complete_first_site,
 };
-use libcpg_rust_fact_wire::uses::{PlaceUse, UseArtifact, UseLedger, UseLimits};
+use libcpg_rust_fact_wire::events::{
+    EVENT_DROP, EVENT_STORAGE_DEAD, EVENT_STORAGE_LIVE, EventArtifact, EventLimits, PlaceEvent,
+};
+use libcpg_rust_fact_wire::uses::{PlaceUse, UseArtifact, UseLedger};
 use libcpg_rust_fact_wire::{
     Artifact, Body, Input, Ledger, Limits, Site, Source, TrustedSource, encode,
     source_manifest_for_one,
@@ -71,7 +75,9 @@ pub(crate) struct Inventory {
     pub eligible_sites: u64,
     pub observed_uses: usize,
     pub control: Option<ControlRows>,
-    pub uses: Option<UseRows>,
+    /// Boxed so that this struct, which the site and control paths move on
+    /// a 64 KiB stack, does not grow with the place-use tables.
+    pub uses: Option<Box<UseRows>>,
 }
 
 /// A canonical, fully compiled direct-local Copy/Move *candidate*, not a published or
@@ -155,7 +161,7 @@ pub(crate) fn scan(
     let mut total_uses = 0usize;
     let mut total_eligible = 0u64;
     let mut control = with_control.then(ControlRows::default);
-    let mut uses = with_uses.then(UseRows::default);
+    let mut uses = with_uses.then(Box::<UseRows>::default);
     let mut total_place_uses = 0usize;
     for owner in owners {
         if !tcx.is_mir_available(owner.to_def_id()) {
@@ -187,12 +193,17 @@ pub(crate) fn scan(
             rows.ledgers
                 .try_reserve(1)
                 .map_err(|_| DriverError::ResourceLimit)?;
-            rows.ledgers.push(UseLedger {
-                body: body_id,
-                visited: 0,
-                emitted: 0,
-                excluded: 0,
-            });
+            rows.event_ledgers
+                .try_reserve(1)
+                .map_err(|_| DriverError::ResourceLimit)?;
+            for ledgers in [&mut rows.ledgers, &mut rows.event_ledgers] {
+                ledgers.push(UseLedger {
+                    body: body_id,
+                    visited: 0,
+                    emitted: 0,
+                    excluded: 0,
+                });
+            }
         }
         let mir = tcx.mir_built(owner).borrow();
         for (block_id, block) in mir.basic_blocks.iter_enumerated() {
@@ -205,6 +216,25 @@ pub(crate) fn scan(
                     .visited_statements
                     .checked_add(1)
                     .ok_or(DriverError::ResourceLimit)?;
+                if let Some(rows) = &mut uses {
+                    let marker = match &statement.kind {
+                        StatementKind::StorageLive(local) => Some((EVENT_STORAGE_LIVE, *local)),
+                        StatementKind::StorageDead(local) => Some((EVENT_STORAGE_DEAD, *local)),
+                        _ => None,
+                    };
+                    if let Some((kind, local)) = marker {
+                        total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                        record_place_event(
+                            tcx,
+                            snapshot,
+                            &mir,
+                            rows,
+                            (kind, local, true, block.is_cleanup),
+                            statement.source_info.span,
+                            (body_id, basic_block, statement_index),
+                        )?;
+                    }
+                }
                 let StatementKind::Assign(assignment) = &statement.kind else {
                     continue;
                 };
@@ -295,6 +325,25 @@ pub(crate) fn scan(
                     local_id: eligible.then(|| place.local.as_u32()),
                 });
             }
+            if let (Some(rows), Some(terminator)) = (&mut uses, &block.terminator)
+                && let rustc_middle::mir::TerminatorKind::Drop { place, .. } = &terminator.kind
+            {
+                total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                record_place_event(
+                    tcx,
+                    snapshot,
+                    &mir,
+                    rows,
+                    (
+                        EVENT_DROP,
+                        place.local,
+                        place.projection.is_empty(),
+                        block.is_cleanup,
+                    ),
+                    terminator.source_info.span,
+                    (body_id, basic_block, block.statements.len()),
+                )?;
+            }
         }
         if let Some(rows) = &mut control {
             rows.scan_body(tcx, snapshot, body_id, &mir)?;
@@ -309,6 +358,64 @@ pub(crate) fn scan(
         control,
         uses,
     })
+}
+
+/// Counts one storage marker or drop in the current body's event ledger
+/// and, when the admission rule accepts it, appends its row.
+///
+/// Kept out of line so the scan loop's frame stays inside the 64 KiB stack
+/// the site profile is qualified for.
+#[inline(never)]
+fn record_place_event<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    snapshot: &SourceSnapshot,
+    mir: &rustc_middle::mir::Body<'tcx>,
+    rows: &mut UseRows,
+    (kind, local, whole_local, cleanup): (u8, rustc_middle::mir::Local, bool, bool),
+    span: rustc_span::Span,
+    (body, basic_block, position): (u32, u32, usize),
+) -> Result<(), DriverError> {
+    let declaration = &mir.local_decls[local];
+    let non_empty = |range: Option<(u64, u64)>| range.filter(|(start, end)| start < end);
+    let event_range = non_empty(local_source_range(tcx, snapshot, span));
+    let declaration_range = non_empty(local_source_range(
+        tcx,
+        snapshot,
+        declaration.source_info.span,
+    ));
+    let admitted = classify_place_event(PlaceEventPredicate {
+        user_variable: declaration.is_user_variable(),
+        whole_local,
+        span_bounded: event_range.is_some(),
+        declaration_bounded: declaration_range.is_some(),
+    });
+    let ledger = rows
+        .event_ledgers
+        .last_mut()
+        .ok_or(DriverError::StructuralEncoding)?;
+    *ledger = count_candidate(*ledger, admitted).ok_or(DriverError::ResourceLimit)?;
+    let (true, Some((start_byte, end_byte)), Some((declaration_start, declaration_end))) =
+        (admitted, event_range, declaration_range)
+    else {
+        return Ok(());
+    };
+    rows.events
+        .try_reserve(1)
+        .map_err(|_| DriverError::ResourceLimit)?;
+    rows.events.push(PlaceEvent {
+        body,
+        basic_block,
+        position: u32::try_from(position).map_err(|_| DriverError::ResourceLimit)?,
+        local: local.as_u32(),
+        source_id: 0,
+        kind,
+        cleanup: u8::from(cleanup),
+        start_byte,
+        end_byte,
+        declaration_start,
+        declaration_end,
+    });
+    Ok(())
 }
 
 /// The source-level access of a borrow, or `Unsupported` for a borrow the
@@ -604,17 +711,23 @@ pub(crate) fn candidate_control(
 #[inline(never)]
 fn encode_place_uses(
     base: Artifact,
-    rows: UseRows,
+    rows: &mut UseRows,
     trusted: TrustedSource,
 ) -> Result<Vec<u8>, libcpg_rust_fact_wire::Error> {
-    libcpg_rust_fact_wire::uses::encode(
-        &UseArtifact {
-            base,
-            uses: rows.rows,
-            ledgers: rows.ledgers,
+    // The tables stay behind the caller's box; only their contents move.
+    let rows = core::mem::take(rows);
+    libcpg_rust_fact_wire::events::encode(
+        &EventArtifact {
+            uses: UseArtifact {
+                base,
+                uses: rows.rows,
+                ledgers: rows.ledgers,
+            },
+            events: rows.events,
+            ledgers: rows.event_ledgers,
         },
         &[trusted],
-        &UseLimits::local_test(),
+        &EventLimits::local_test(),
     )
 }
 
@@ -781,8 +894,8 @@ fn candidate_for_profile<const CONTROL: bool>(
             &[trusted],
             &super::control::limits(),
         )
-    } else if let Some(rows) = inventory.uses.take() {
-        encode_place_uses(artifact, rows, trusted)
+    } else if let Some(mut rows) = inventory.uses.take() {
+        encode_place_uses(artifact, &mut rows, trusted)
     } else {
         encode(&artifact, &[trusted], &Limits::local_test())
     }

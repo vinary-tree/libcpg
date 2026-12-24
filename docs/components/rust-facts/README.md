@@ -216,7 +216,7 @@ bounds are not recorded, so only field steps are ever treated as disjoint.
 
 A place-use file extends a site file, so `ingest_published` reads the
 whole-local rows from the same file, given limits that admit its extra
-frames (`UseWireLimits::base`).
+frames (the `uses.base` field of `UseWireLimits`).
 
 ### What is paired with what
 
@@ -314,6 +314,66 @@ Borrow facts remove no finding. A file the driver accepts has already
 passed the compiler's borrow checker, and these rows carry no borrow
 lifetimes; removing a false conflicting-borrow finding needs the
 borrow-region facts, which the driver does not publish yet.
+
+## Storage and drop points
+
+Syntax shows where a variable is declared. It does not show where the
+compiler ends the variable's storage or drops its value. The place-use file
+also carries those points, as **place events**:
+
+- **storage live**: the variable's storage begins (at its binding);
+- **storage dead**: the storage ends (at the closing brace of its scope, or
+  at an early exit);
+- **drop**: the variable is dropped if it still holds a value. A **drop on
+  unwind** is reached only while a panic unwinds the stack.
+
+`ingest_published_uses` returns them as `RustUseFacts::events()`.
+`join_variable_lifetimes` attaches each event to the identifier node whose
+byte range is exactly the variable's binding, and returns one
+`VariableLifetime` per variable.
+
+```rust
+pub fn scoped(flag: bool) -> usize {
+    let guard = Guard(String::new());
+    let length = {
+        let inner = String::from("x");
+        inner.len()
+    };
+    if flag {
+        drop(guard);
+        return length;
+    }
+    length + guard.0.len()
+}
+```
+
+```text
+ line                                   guard    length   inner
+ let guard = Guard(String::new());      ┬ live
+ let length = {                         │        ┬ live
+     let inner = String::from("x");     │        │        ┬ live
+     inner.len()                        │        │        │
+ };                                     │        │        ┴ drop, dead
+ if flag { drop(guard); return … }      │        │
+ length + guard.0.len()                 │        │
+ }                                      ┴ drop,  ┴ dead
+                                          dead
+```
+
+`lifetime_of(node)` answers, for the binding of `guard`: one storage-live
+event, its storage-dead events (one per way out of the scope), its drops on
+ordinary paths and its drops on unwind. For `length`, a `usize`, there are
+storage events and no drop, so `needs_drop()` is false.
+
+A drop here comes from the compiler's representation **before drop
+elaboration**. It is conditional: on the path through `drop(guard)` the
+value was already moved out, and the drop at the closing brace does
+nothing. A caller that needs to know whether a destructor really runs at a
+point must combine the drop with the Move facts on the paths that reach it.
+
+Events are recorded only for variables written in the source. Compiler
+temporaries, drops of a part of a variable, and anything whose span lies in
+a macro expansion are counted in the per-body ledger as excluded.
 
 ## Holding facts for many files
 
@@ -438,6 +498,8 @@ written statement of the invariant.
 | [`RustFactsUseWire.v`](../../../formal/rocq/RustFactsUseWire.v) | W0–W5: the place-use row layout and acceptance rule | `rust-facts/wire/tests/uses.rs` |
 | [`RustFactsPlaceUse.v`](../../../formal/rocq/RustFactsPlaceUse.v) | U0–U5: the driver's admission rule and per-body count | `rust-facts/driver/tests/place_use.rs` |
 | [`RustFactsUseJoin.v`](../../../formal/rocq/RustFactsUseJoin.v) | T0–T9: admission, the field-path pairing condition, one-to-one pairing, only a matched field Copy marks an operand copied, other text matches nothing, disjoint paths do not overlap, refutation needs one local, receiver-mode rule | `src/rustfacts/uses_tests.rs` |
+| [`RustFactsEventWire.v`](../../../formal/rocq/RustFactsEventWire.v) | E0–E4: the event row layout and acceptance rule | `rust-facts/wire/tests/events.rs` |
+| [`RustFactsLifetimes.v`](../../../formal/rocq/RustFactsLifetimes.v) | L0–L3: event admission, each event in exactly one list, a lifetime holds exactly the events of its binding, other text matches nothing | `src/rustfacts/lifetimes_tests.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
 (`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check

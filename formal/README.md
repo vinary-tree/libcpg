@@ -119,6 +119,20 @@ a parenthesis (T8); and a call has at most one reported receiver mode (T9).
 The removal of a move is covered by
 `RustFactsPcgRefinement.v`, whose Copy predicate is arbitrary.
 
+[`RustFactsEventWire.v`](rocq/RustFactsEventWire.v) models the storage and
+drop event rows of a place-use file: reading a written event returns it
+(E0); an event is accepted exactly when its kind, flag and both ranges are
+valid (E1); two events never share a key (E2); a closing ledger accounts for
+every candidate (E3); and no frame list is both a place-use file and an
+event file (E4). The driver's admission rule for events is U6 of
+`RustFactsPlaceUse.v`.
+
+[`RustFactsLifetimes.v`](rocq/RustFactsLifetimes.v) models how events reach
+an analysis: admission (L0); the four lists of a lifetime partition its
+events (L1); a lifetime holds exactly the events of its binding, and
+lifetimes of different bindings share none (L2); events for other text are
+attached to nothing (L3).
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

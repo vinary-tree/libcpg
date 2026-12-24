@@ -8,6 +8,7 @@
 //! minor-1 extension frames, again without changing minor-0 bytes.
 
 pub mod control;
+pub mod events;
 mod model;
 pub mod receipt;
 pub mod uses;

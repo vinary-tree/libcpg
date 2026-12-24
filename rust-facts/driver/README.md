@@ -261,3 +261,11 @@ The admission rule is `classify_place_use` in `src/place_use.rs`, modelled in
 `tests/place_use.rs`, which also pins what the compiler reports for
 `tests/fixtures/place_use.rs` (14 rows, including the two-phase borrow of a
 `push` receiver and the reborrow behind `view.len()`).
+
+The same file carries **place events** for variables written in the source:
+every `StorageLive` and `StorageDead` statement and every `Drop` terminator
+is a candidate, counted in a second per-body ledger. A candidate is emitted
+when the local is a source variable, the event concerns the whole local,
+and both the event span and the variable's binding are non-empty ranges of
+the admitted source file. Drops are those of Built MIR, before drop
+elaboration.

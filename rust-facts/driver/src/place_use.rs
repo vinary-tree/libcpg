@@ -6,6 +6,7 @@
 //! observations from Built MIR and counts every candidate as either emitted
 //! or excluded.
 
+use libcpg_rust_fact_wire::events::PlaceEvent;
 use libcpg_rust_fact_wire::uses::{
     ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW, ACCESS_TWO_PHASE_MUT_BORROW,
     MAX_PATH, PATH_CONSTANT_INDEX, PATH_DEREF, PATH_DOWNCAST_BASE, PATH_DOWNCAST_LIMIT,
@@ -125,6 +126,35 @@ pub struct UseRows {
     pub rows: Vec<PlaceUse>,
     /// One ledger per scanned body.
     pub ledgers: Vec<UseLedger>,
+    /// Emitted storage and drop events, in scan order.
+    pub events: Vec<PlaceEvent>,
+    /// One event ledger per scanned body.
+    pub event_ledgers: Vec<UseLedger>,
+}
+
+/// What the scanner observed about one storage marker or drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceEventPredicate {
+    /// The local is a variable written in the source (not a compiler
+    /// temporary).
+    pub user_variable: bool,
+    /// The event concerns the whole local, not a part of it.
+    pub whole_local: bool,
+    /// The event's span is a non-empty range of the admitted source file,
+    /// outside any macro expansion.
+    pub span_bounded: bool,
+    /// The variable's binding is such a range too.
+    pub declaration_bounded: bool,
+}
+
+/// Whether a storage marker or drop is emitted as an event row. Every
+/// candidate that is not emitted is counted as excluded.
+#[must_use]
+pub const fn classify_place_event(predicate: PlaceEventPredicate) -> bool {
+    predicate.user_variable
+        && predicate.whole_local
+        && predicate.span_bounded
+        && predicate.declaration_bounded
 }
 
 /// Adds one candidate to a body's ledger: every candidate is visited, and

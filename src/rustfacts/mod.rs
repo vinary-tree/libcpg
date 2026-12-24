@@ -35,6 +35,7 @@ pub use libcpg_rust_fact_wire::Limits as WireLimits;
 
 mod control;
 mod join;
+mod lifetimes;
 mod refine;
 mod store;
 mod uses;
@@ -45,6 +46,10 @@ pub use control::{
     control_summary, ingest_published_control, join_bodies, join_calls, summarize_terminators,
     BodyControl, BodyJoin, CallClass, CallFact, CallJoin, ControlIngestPolicy, ControlWireLimits,
     FunctionControlSummary, RustControlFacts, TerminatorFact, TerminatorSummary, UnwindAction,
+};
+pub use lifetimes::{
+    admit_place_event, group_event, join_variable_lifetimes, LifetimeJoin, PlaceEventFact,
+    PlaceEventKind, VariableLifetime,
 };
 pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
@@ -63,6 +68,8 @@ pub use uses::{
 mod control_tests;
 #[cfg(test)]
 mod join_tests;
+#[cfg(test)]
+mod lifetimes_tests;
 #[cfg(test)]
 mod refine_tests;
 #[cfg(test)]

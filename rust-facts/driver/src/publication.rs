@@ -791,14 +791,14 @@ fn check_canonical_first_site_wire(
 }
 
 fn check_canonical_use_wire(wire: &[u8], trusted: &TrustedSource) -> Result<(), PublicationReason> {
-    let limits = libcpg_rust_fact_wire::uses::UseLimits::local_test();
+    let limits = libcpg_rust_fact_wire::events::EventLimits::local_test();
     let artifact =
-        libcpg_rust_fact_wire::uses::decode(wire, std::slice::from_ref(trusted), &limits)
+        libcpg_rust_fact_wire::events::decode(wire, std::slice::from_ref(trusted), &limits)
             .map_err(|_| PublicationReason::SourceMismatch)?;
     let canonical =
-        libcpg_rust_fact_wire::uses::encode(&artifact, std::slice::from_ref(trusted), &limits)
+        libcpg_rust_fact_wire::events::encode(&artifact, std::slice::from_ref(trusted), &limits)
             .map_err(|_| PublicationReason::WireInvalid)?;
-    if canonical != wire || artifact.base.sources.len() != 1 {
+    if canonical != wire || artifact.uses.base.sources.len() != 1 {
         return Err(PublicationReason::WireInvalid);
     }
     Ok(())

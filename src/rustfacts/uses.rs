@@ -16,9 +16,10 @@
 
 use std::sync::Arc;
 
+use libcpg_rust_fact_wire::events;
 use libcpg_rust_fact_wire::receipt;
 use libcpg_rust_fact_wire::uses::{
-    self as wire, PlaceUse, ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW,
+    PlaceUse, ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW,
     ACCESS_TWO_PHASE_MUT_BORROW, MAX_PATH, PATH_CONSTANT_INDEX, PATH_DEREF, PATH_DOWNCAST_BASE,
     PATH_DOWNCAST_LIMIT, PATH_FIELD_LIMIT, PATH_INDEX, PATH_SUBSLICE, PATH_UNUSED,
 };
@@ -30,11 +31,11 @@ use crate::analysis::{
 use crate::graph::{CodePropertyGraph, CpgNodeKind, NodeId, PlaceCapabilityEdgeKind};
 
 use super::{
-    match_by_unique_key, refine_with_copy_facts, FactUnit, JoinRefusal, RefinedBorrowReport,
-    RefinedPcg, RustFactError, SiteJoin, SiteRelation,
+    admit_place_event, match_by_unique_key, refine_with_copy_facts, FactUnit, JoinRefusal,
+    PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin, SiteRelation,
 };
 
-pub use libcpg_rust_fact_wire::uses::UseLimits as UseWireLimits;
+pub use libcpg_rust_fact_wire::events::EventLimits as UseWireLimits;
 
 /// What a statement does with a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -122,6 +123,7 @@ pub struct UseIngestPolicy {
 pub struct RustUseFacts {
     unit: FactUnit,
     uses: Vec<PlaceUseFact>,
+    events: Vec<PlaceEventFact>,
 }
 
 impl RustUseFacts {
@@ -135,6 +137,12 @@ impl RustUseFacts {
     #[must_use]
     pub fn uses(&self) -> &[PlaceUseFact] {
         &self.uses
+    }
+
+    /// The storage and drop events, ordered by body, block and position.
+    #[must_use]
+    pub fn events(&self) -> &[PlaceEventFact] {
+        &self.events
     }
 }
 
@@ -188,7 +196,8 @@ pub fn admit_place_use(row: &PlaceUse, source_bytes: usize, bodies: usize) -> Op
     })
 }
 
-/// Reads a published place-use fact file for `source`.
+/// Reads a published place-use fact file for `source`: place uses, and
+/// storage and drop events.
 ///
 /// `path_label` is the label the driver recorded: the canonical absolute
 /// path of the file it compiled. Returns the facts when the receipt, the
@@ -201,14 +210,15 @@ pub fn ingest_published_uses(
     policy: &UseIngestPolicy,
 ) -> Result<RustUseFacts, RustFactError> {
     let limits = &policy.limits;
-    if source.len() > limits.base.total_source_bytes || path_label.len() > limits.base.label_bytes {
+    let base_limits = &limits.uses.base;
+    if source.len() > base_limits.total_source_bytes || path_label.len() > base_limits.label_bytes {
         return Err(RustFactError::SourceLimit);
     }
     let checked = receipt::check_receipt(
         file,
         source,
         policy.expected_worker_sha256,
-        limits.base.artifact_bytes,
+        base_limits.artifact_bytes,
     )
     .map_err(RustFactError::Receipt)?;
     let mut source_copy = Vec::new();
@@ -220,7 +230,11 @@ pub fn ingest_published_uses(
         path_label: path_label.to_owned(),
         bytes: source_copy,
     };
-    let artifact = wire::decode(checked.wire, core::slice::from_ref(&trusted), limits)
+    let events::EventArtifact {
+        uses: artifact,
+        events: event_rows,
+        ..
+    } = events::decode(checked.wire, core::slice::from_ref(&trusted), limits)
         .map_err(RustFactError::Decode)?;
     let mut uses = Vec::new();
     uses.try_reserve_exact(artifact.uses.len())
@@ -228,6 +242,16 @@ pub fn ingest_published_uses(
     for row in &artifact.uses {
         uses.push(
             admit_place_use(row, source.len(), artifact.base.bodies.len())
+                .ok_or(RustFactError::PlaceUseRow)?,
+        );
+    }
+    let mut events = Vec::new();
+    events
+        .try_reserve_exact(event_rows.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for event in &event_rows {
+        events.push(
+            admit_place_event(event, source.len(), artifact.base.bodies.len())
                 .ok_or(RustFactError::PlaceUseRow)?,
         );
     }
@@ -242,6 +266,7 @@ pub fn ingest_published_uses(
             schema_minor: artifact.base.minor,
         },
         uses,
+        events,
     })
 }
 

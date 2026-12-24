@@ -15,7 +15,8 @@ mod place_use;
 mod publication;
 mod structural;
 pub use place_use::{
-    PathStep, PlaceUsePredicate, UseAccess, classify_place_use, count_candidate, wire_path,
+    PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, classify_place_event,
+    classify_place_use, count_candidate, wire_path,
 };
 pub use publication::{
     CancellationToken, PublicationObservation, PublicationOutcome, PublicationReason,

@@ -51,3 +51,22 @@ pub fn slice_pattern(values: [String; 3]) -> usize {
     let [first, rest @ ..] = values;
     first.len() + rest.len()
 }
+
+pub struct Guard(pub String);
+
+impl Drop for Guard {
+    fn drop(&mut self) {}
+}
+
+pub fn scoped(flag: bool) -> usize {
+    let guard = Guard(String::new());
+    let length = {
+        let inner = String::from("x");
+        inner.len()
+    };
+    if flag {
+        drop(guard);
+        return length;
+    }
+    length + guard.0.len()
+}

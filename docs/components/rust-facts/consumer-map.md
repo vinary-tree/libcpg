@@ -31,8 +31,8 @@ libcpg item, so the map cannot drift from the code silently.
 | `resolve_calls` | control: call class | facts available (`rustfacts::join_calls`) | a call is known to be declared or indirect |
 | `devirtualize` | trait resolution | needs a new family | a trait-method call resolves to the implementation the compiler chose |
 | `analyze_missing_authz` | trait resolution | needs a new family | an authorization check behind a trait method stops being unresolved |
-| `analyze_resource_leaks` | drop and storage | needs a new family | a leak finding on a value dropped on every path is refuted |
-| `check_typestate` | drop and storage | needs a new family | end-of-life transitions use compiler drop points |
+| `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
+| `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
 | `communication_deadlocks` | trait resolution, drop and storage | needs new families | a user method named `lock` is not a lock; a guard ends at its drop point |
 | `may_happen_in_parallel` | coroutine | needs a new family | suspension points come from compiler yield terminators |
 | `atomicity_candidates` | coroutine, drop and storage | needs new families | a guard held across a suspension point is reported |
@@ -64,13 +64,12 @@ prove:
 The driver today reports uses of locals and of field paths, source-level
 borrows, and the control skeleton. Borrow rows carry no lifetimes, so they
 remove no finding yet; they do say how each method call takes its receiver
-(`UseJoin::receiver_mode_at`).
-Three analyses groups wait on families that need new driver work:
+(`UseJoin::receiver_mode_at`). The same file gives each variable's storage
+and drop points (`join_variable_lifetimes`), before drop elaboration.
+Two groups of analyses wait on families that need new driver work:
 
 - **Trait resolution** (resolved callee, `Copy`/`Drop` decisions): sharpens
   call resolution and everything built on it.
-- **Drop and storage** (where each place is dropped): sharpens leak,
-  typestate and lock-lifetime reasoning.
 - **Coroutine** (captures and suspension points): sharpens async reasoning.
 
 Borrow and region facts (loans and their extents) are a fourth family; their

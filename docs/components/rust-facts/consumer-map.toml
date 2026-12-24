@@ -59,16 +59,16 @@ change = "an authorization check reached through a trait method stops being an u
 
 [[consumer]]
 api = "analyze_resource_leaks"
-facts = "drop and storage: drop points per place"
-status = "needs-family"
-entry = ""
+facts = "drop and storage: drop points per variable"
+status = "available"
+entry = "rustfacts::join_variable_lifetimes"
 change = "a leak finding on a value the compiler drops on every path is refuted for the build"
 
 [[consumer]]
 api = "check_typestate"
-facts = "drop and storage: drop points per place"
-status = "needs-family"
-entry = ""
+facts = "drop and storage: drop points per variable"
+status = "available"
+entry = "rustfacts::join_variable_lifetimes"
 change = "end-of-life transitions come from compiler drop points instead of lexical scope ends"
 
 [[consumer]]

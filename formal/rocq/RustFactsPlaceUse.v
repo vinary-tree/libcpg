@@ -14,7 +14,8 @@ Import ListNotations.
     PROPERTY U2 prop_u2_unsupported_access_never_emits ANCHOR classify_place_use
     PROPERTY U3 prop_u3_unsupported_or_long_path_never_emits ANCHOR wire_path
     PROPERTY U4 prop_u4_every_candidate_is_emitted_or_excluded ANCHOR count_candidate
-    PROPERTY U5 prop_u5_emitted_count_equals_admitted_candidates ANCHOR count_candidate *)
+    PROPERTY U5 prop_u5_emitted_count_equals_admitted_candidates ANCHOR count_candidate
+    PROPERTY U6 prop_u6_an_event_is_emitted_only_for_a_whole_source_variable ANCHOR classify_place_event *)
 
 Record Candidate := {
   access : nat;
@@ -176,6 +177,33 @@ Proof.
   simpl in all_emitted. exact all_emitted.
 Qed.
 
+(** ** Storage and drop events
+
+    A storage marker or a drop is a candidate event. It is emitted only for
+    a variable written in the source, taken as a whole, whose event span and
+    binding both lie in the admitted source text. *)
+Record EventCandidate := {
+  user_variable : bool;
+  whole_local : bool;
+  event_span_bounded : bool;
+  declaration_bounded : bool
+}.
+
+Definition event_admitted (candidate : EventCandidate) : bool :=
+  user_variable candidate && whole_local candidate
+  && event_span_bounded candidate && declaration_bounded candidate.
+
+(** U6: an emitted event names a whole source variable with both ranges in
+    the source; a compiler temporary or a drop of a part is never emitted. *)
+Theorem an_event_is_emitted_only_for_a_whole_source_variable : forall candidate,
+  event_admitted candidate = true <->
+  user_variable candidate = true /\ whole_local candidate = true /\
+  event_span_bounded candidate = true /\ declaration_bounded candidate = true.
+Proof.
+  intro candidate. unfold event_admitted. rewrite !andb_true_iff. tauto.
+Qed.
+
+Print Assumptions an_event_is_emitted_only_for_a_whole_source_variable.
 Print Assumptions classifier_equals_its_rule.
 Print Assumptions whole_local_transfer_is_never_a_place_use.
 Print Assumptions unsupported_access_never_emits.

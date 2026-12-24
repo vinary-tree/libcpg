@@ -183,23 +183,38 @@ pub fn validate_row(row: &PlaceUse, bodies: usize, source_bytes: u64) -> Result<
 
 /// Checks the rules that span rows: unique keys, and one closing ledger per
 /// body. `uses` must be ordered by key and `ledgers` by body.
-fn check_closed(uses: &[PlaceUse], ledgers: &[UseLedger], bodies: usize) -> Result<(), Error> {
+pub(crate) fn check_closed(
+    uses: &[PlaceUse],
+    ledgers: &[UseLedger],
+    bodies: usize,
+) -> Result<(), Error> {
     if uses.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
         return Err(Error::Malformed("duplicate place use"));
     }
+    check_closed_counts(uses.iter().map(|row| row.body), ledgers, bodies)
+}
+
+/// Checks that `ledgers` holds one ledger per body, in body order, and that
+/// each closes over the rows of its body: `visited = emitted + excluded`
+/// and `emitted` is the number of rows. `row_bodies` yields the body of
+/// each row, in body order.
+pub(crate) fn check_closed_counts(
+    row_bodies: impl Iterator<Item = u32>,
+    ledgers: &[UseLedger],
+    bodies: usize,
+) -> Result<(), Error> {
     if ledgers.len() != bodies {
         return Err(Error::Incomplete);
     }
-    let mut next_use = 0;
+    let mut row_bodies = row_bodies.peekable();
     for (body, ledger) in ledgers.iter().enumerate() {
         if ledger.body as usize != body {
             return Err(Error::Incomplete);
         }
-        let first = next_use;
-        while next_use < uses.len() && uses[next_use].body as usize == body {
-            next_use += 1;
+        let mut emitted = 0_u64;
+        while row_bodies.next_if(|&row| row as usize == body).is_some() {
+            emitted = emitted.checked_add(1).ok_or(Error::Overflow)?;
         }
-        let emitted = u64::try_from(next_use - first).map_err(|_| Error::Overflow)?;
         let closes = ledger
             .emitted
             .checked_add(ledger.excluded)
@@ -237,13 +252,13 @@ fn pack_use(row: &PlaceUse) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     let mut field = [0_u8; 4];
     field.copy_from_slice(&bytes[offset..offset + 4]);
     u32::from_le_bytes(field)
 }
 
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+pub(crate) fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     let mut field = [0_u8; 8];
     field.copy_from_slice(&bytes[offset..offset + 8]);
     u64::from_le_bytes(field)
@@ -272,7 +287,7 @@ fn unpack_use(bytes: &[u8]) -> Result<PlaceUse, Error> {
     })
 }
 
-fn pack_ledger(ledger: &UseLedger) -> Result<Vec<u8>, Error> {
+pub(crate) fn pack_ledger(ledger: &UseLedger) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(USE_LEDGER_BYTES)
@@ -286,7 +301,7 @@ fn pack_ledger(ledger: &UseLedger) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn unpack_ledger(bytes: &[u8]) -> Result<UseLedger, Error> {
+pub(crate) fn unpack_ledger(bytes: &[u8]) -> Result<UseLedger, Error> {
     if bytes.len() != USE_LEDGER_BYTES || bytes[4..8] != [1, 0, 0, 0] {
         return Err(Error::Malformed("use ledger frame"));
     }
@@ -298,7 +313,7 @@ fn unpack_ledger(bytes: &[u8]) -> Result<UseLedger, Error> {
     })
 }
 
-fn reserve<T>(capacity: usize) -> Result<Vec<T>, Error> {
+pub(crate) fn reserve<T>(capacity: usize) -> Result<Vec<T>, Error> {
     let mut rows = Vec::new();
     rows.try_reserve_exact(capacity)
         .map_err(|_| Error::Limit("allocation"))?;
@@ -313,6 +328,17 @@ pub fn encode(
     artifact: &UseArtifact,
     trusted_sources: &[TrustedSource],
     limits: &UseLimits,
+) -> Result<Vec<u8>, Error> {
+    encode_with(artifact, trusted_sources, limits, |_| Ok(Vec::new()))
+}
+
+/// [`encode`], followed by the frames `more` builds from the canonical
+/// body-ID map. Their tags must be above [`USE_LEDGER_TAG`].
+pub(crate) fn encode_with(
+    artifact: &UseArtifact,
+    trusted_sources: &[TrustedSource],
+    limits: &UseLimits,
+    more: impl FnOnce(&[(u32, u32)]) -> Result<Vec<Extension>, Error>,
 ) -> Result<Vec<u8>, Error> {
     let base = &artifact.base;
     if artifact.uses.len() > limits.uses {
@@ -370,6 +396,12 @@ pub fn encode(
             payload: pack_ledger(ledger)?,
         });
     }
+    let more = more(&body_map)?;
+    extended
+        .extensions
+        .try_reserve_exact(more.len())
+        .map_err(|_| Error::Limit("allocation"))?;
+    extended.extensions.extend(more);
     crate::encode(&extended, trusted_sources, &limits.base)
 }
 
@@ -383,6 +415,19 @@ pub fn decode(
     bytes: &[u8],
     trusted_sources: &[TrustedSource],
     limits: &UseLimits,
+) -> Result<UseArtifact, Error> {
+    decode_with(bytes, trusted_sources, limits, |_| {
+        Err(Error::UnsupportedSchema)
+    })
+}
+
+/// [`decode`], handing every frame that is neither a place-use row nor a
+/// use ledger to `other`.
+pub(crate) fn decode_with(
+    bytes: &[u8],
+    trusted_sources: &[TrustedSource],
+    limits: &UseLimits,
+    mut other: impl FnMut(&Extension) -> Result<(), Error>,
 ) -> Result<UseArtifact, Error> {
     let mut base = crate::decode(bytes, trusted_sources, &limits.base)?;
     if base.minor != 1 || base.sources.len() != 1 {
@@ -412,7 +457,7 @@ pub fn decode(
                     .map_err(|_| Error::Limit("allocation"))?;
                 ledgers.push(unpack_ledger(&extension.payload)?);
             }
-            _ => return Err(Error::UnsupportedSchema),
+            _ => other(extension)?,
         }
     }
     uses.sort_unstable_by_key(PlaceUse::key);

@@ -136,3 +136,44 @@ can see that something was left out.
 
 A further test assembles a 76-byte row by hand and requires it to appear
 once in the encoded file.
+
+## Event frames
+
+A file may also carry **place events**: the points where a source
+variable's storage begins and ends and where it is dropped. They use two
+more frame tags, after the place-use frames. The module is
+`libcpg_rust_fact_wire::events`; its `decode` accepts the whole file.
+
+| Tag | Payload | Count |
+|---|---|---|
+| `0x8003` | one event row, 56 bytes | any |
+| `0x8004` | one event ledger, 32 bytes, same layout as the use ledger | exactly one per body |
+
+A file with event frames is refused by `uses::decode`, and a file without
+event ledgers is refused by `events::decode`.
+
+### Event row (56 bytes, little-endian)
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body |
+| 4 | 4 | basic block | |
+| 8 | 4 | position | statement index; for a drop, the number of statements in the block |
+| 12 | 4 | local | not `0xFFFFFFFF` |
+| 16 | 4 | source | 0 |
+| 20 | 1 | kind | 1 storage live, 2 storage dead, 3 drop |
+| 21 | 1 | cleanup | 1 when the block is reached only while unwinding, else 0 |
+| 22 | 2 | reserved | 0 |
+| 24 | 8 | start byte | `start < end <= source length` |
+| 32 | 8 | end byte | |
+| 40 | 8 | binding start | `start < end <= source length` |
+| 48 | 8 | binding end | |
+
+The key `(body, basic block, position)` is unique. The binding range is the
+variable's name in its declaration; a reader uses it to find the variable.
+
+A drop row is taken from MIR before drop elaboration: the variable is
+dropped there only if it still holds a value.
+
+Formal model: `formal/rocq/RustFactsEventWire.v` (E0 to E4); property tests
+in `tests/events.rs`.

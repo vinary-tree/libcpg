@@ -246,14 +246,14 @@ proptest! {
 }
 
 #[cfg(feature = "lang-rust")]
-mod with_parser {
+pub(crate) mod with_parser {
     use super::super::join_tests::with_parser::graph;
     use super::super::tests::fixture_policy;
     use super::*;
     use crate::{borrow_check, BorrowViolationKind, CodePropertyGraph, CpgNodeKind, NodeId};
 
     const LABEL: &str = "/var/tmp/libcpg-rf-receipt/fixture/place_use.rs";
-    const SOURCE: &str = include_str!("../../tests/fixtures/rust-facts/place_use.rs");
+    pub(crate) const SOURCE: &str = include_str!("../../tests/fixtures/rust-facts/place_use.rs");
     const FILE: &[u8] = include_bytes!("../../tests/fixtures/rust-facts/place_use.use.complete");
 
     fn policy() -> UseIngestPolicy {
@@ -263,7 +263,7 @@ mod with_parser {
         }
     }
 
-    fn facts() -> RustUseFacts {
+    pub(crate) fn facts() -> RustUseFacts {
         ingest_published_uses(FILE, SOURCE.as_bytes(), LABEL, &policy())
             .expect("the committed place-use fixture is a valid published file")
     }
@@ -274,7 +274,7 @@ mod with_parser {
         // The site reader must be given limits that admit the extra frames.
         let site_policy = IngestPolicy {
             expected_worker_sha256: fixture_policy().expected_worker_sha256,
-            limits: UseWireLimits::local_test().base,
+            limits: UseWireLimits::local_test().uses.base,
         };
         let sites = ingest_published(FILE, SOURCE.as_bytes(), LABEL, &site_policy)
             .expect("a place-use file is also a valid site file");
@@ -337,6 +337,7 @@ mod with_parser {
             [
                 ("first", PlaceAccess::SharedBorrow),
                 ("first", PlaceAccess::SharedBorrow),
+                ("inner", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::TwoPhaseMutBorrow),
                 ("last", PlaceAccess::SharedBorrow),
@@ -350,7 +351,7 @@ mod with_parser {
         // The rest are compiler temporaries, reborrows through a reference,
         // and uses through a variant, an index or a slice pattern, which
         // have no syntactic move to pair with.
-        assert_eq!(join.compiler_only().len(), 11);
+        assert_eq!(join.compiler_only().len(), 13);
         for step in [
             PathStep::Variant(0),
             PathStep::Variant(1),
@@ -446,6 +447,7 @@ mod with_parser {
             [
                 ("first.len()", PlaceAccess::SharedBorrow),
                 ("first.len()", PlaceAccess::SharedBorrow),
+                ("inner.len()", PlaceAccess::SharedBorrow),
                 ("items.len()", PlaceAccess::SharedBorrow),
                 ("items.push(1)", PlaceAccess::TwoPhaseMutBorrow),
                 ("last.len()", PlaceAccess::SharedBorrow),
