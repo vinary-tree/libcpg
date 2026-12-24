@@ -55,14 +55,15 @@ parameter across one, and keep only integers across another. Its recorded
 label is `/var/tmp/libcpg-rf-receipt/fixture/cancellation.rs`.
 
 `authz.use.complete` is the place-use fact file for `authz.rs`, also
-published with `--publish-use`. Twenty-three functions delete a row:
-ten guard the deletion with `policy.authorize(user)` and one with the
-same method reached as `self.policy.authorize(user)`. The other twelve
-each differ in one way: no guard, a negated check, a discarded answer,
-a second condition joined with `||`, the `else` branch, a constant
+published with `--publish-use`. Twenty-six functions delete a row: ten
+guard the deletion with `policy.authorize(user)` and one with the same
+method reached as `self.policy.authorize(user)`. The other fifteen each
+differ in one way: no guard, a negated check, a discarded answer, a
+second condition joined with `||`, the `else` branch, a constant
 argument, a literal argument, a receiver that is a call, an early
-return, a shadowed user, a reassigned user, and a check of the row id.
-Its
+return, a shadowed user, a reassigned user, a check of the row id, and
+`user` rebound by a tuple pattern, by an `if let`, and by a closure
+parameter. Its
 recorded label is `/var/tmp/libcpg-rf-receipt/fixture/authz.rs`.
 
 All eight fact files were published by one driver executable, whose SHA-256

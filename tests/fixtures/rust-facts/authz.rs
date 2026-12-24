@@ -8,6 +8,7 @@ pub struct Store {
 
 pub struct Service {
     policy: Admin,
+    backup: Admin,
 }
 
 pub trait Policy {
@@ -165,6 +166,30 @@ impl Service {
         if self.policy.authorize(id) {
             db.delete(user);
         }
+    }
+
+    pub fn eighteenth(&self, db: &mut Store, user: u32, id: u32) {
+        let (user, _) = (GUEST, user);
+        if self.backup.authorize(user) {
+            db.delete(id);
+        }
+    }
+
+    pub fn nineteenth(&self, db: &mut Store, user: u32, id: u32) {
+        if let Some(user) = Some(GUEST + user) {
+            if self.backup.authorize(user) {
+                db.delete(id);
+            }
+        }
+    }
+
+    pub fn twentieth(&self, db: &mut Store, user: u32, id: u32) {
+        let mut check = |user: u32| {
+            if self.backup.authorize(user) {
+                db.delete(id);
+            }
+        };
+        check(GUEST + user);
     }
 
     fn other(&self) -> Admin {

@@ -7,7 +7,7 @@ Import ListNotations.
     reaches. A guard is re-read as a shape: its nodes in order, with each
     exactly resolved call named by its definition, every node that
     cannot be compared marked so (a call without an exact resolution, an
-    identifier traced to a definition other than a parameter), and every
+    identifier not proved to be an immutable parameter), and every
     other node (an operator, a parameter, a name or a literal by its
     text) named so that nodes that differ get different names. A finding
     is set aside when every guard it expects has a witness, and every

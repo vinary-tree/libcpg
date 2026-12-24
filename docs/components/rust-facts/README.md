@@ -837,9 +837,9 @@ postorder list of its nodes in which each node is named as follows.
 | callee expression of such a call, when it is only a path of names (`policy.authorize`, `self.policy.authorize`) | left out | the definition already says what is called |
 | callee expression that contains anything else, such as a call (`self.other().authorize`) | kept, node by node | a call inside the receiver must not be hidden |
 | any other call | `UnresolvedCall` | a shape containing one never covers |
-| identifier every definition of which, by the graph's definition-use edges, is a function parameter | `Parameter(name)` | a parameter is the caller's value; its name keeps `authorize(user)` apart from `authorize(id)` |
-| identifier with any other definition (a `let` binding, an assignment, a constant) | `UntrackedValue` | its value is not known to be the peers'; a shape containing one never covers |
-| identifier with no definition in the graph (`Ok`, `Err`, a method name) | `Name(text)` | `Ok(_)` and `Err(_)` are different checks |
+| identifier proved to be an immutable function parameter (see below) | `Parameter(name)` | a parameter is the caller's value; its name keeps `authorize(user)` apart from `authorize(id)` |
+| member name of a field access or method call | `Name(text)` | it names no value |
+| any other identifier (a `let` or pattern binding, a `mut` parameter, a closure parameter, a constant, `Ok`, `Err`) | `UntrackedValue` | its value is not known to be the peers'; a shape containing one never covers |
 | literal | `Literal(text)` | the source text, so `7u32` and `0` differ |
 | every other node (operators, field accesses, argument lists) | its syntactic fingerprint | unchanged |
 
@@ -851,6 +851,21 @@ self.policy.authorize(user)    Parameter(user), Unknown(arguments), Resolved(d)
 self.policy.authorize(id)      Parameter(id), Unknown(arguments), Resolved(d)
 self.policy.authorize(GUEST)   UntrackedValue, Unknown(arguments), Resolved(d)
 ```
+
+An identifier is **proved to be an immutable parameter** when the graph
+and the compiler agree. The syntactic graph's definition-use edges do not
+see a binding made by a pattern or a closure parameter, so they are not
+enough. The compiler's list of declared variables (the type facts of
+[the next section](#type-facts-of-a-variable)) names every variable of
+every body with the place its name is bound. The identifier `user` is the
+parameter when
+
+1. every definition-use edge into it comes from one parameter node;
+2. the compiler declares exactly one variable called `user` within the
+   text of the enclosing function, closures included, so nothing can
+   shadow the parameter; and
+3. that variable's name is the first thing in the parameter, so it is not
+   `mut` and can be neither reassigned nor mutably borrowed.
 
 Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. A site **runs
 when `$`g`$` holds** when `$`g`$` is the condition of an `if` or a
@@ -872,8 +887,8 @@ are returned
 by `RefinedAuthzAnalysis::refuted_by_resolved_guards`; the rest of the
 analysis result is unchanged.
 
-The fixture `tests/fixtures/rust-facts/authz.rs` has twenty-three
-functions that delete a row. The analysis reports thirteen of them; with
+The fixture `tests/fixtures/rust-facts/authz.rs` has twenty-six
+functions that delete a row. The analysis reports sixteen of them; with
 the facts, one is set aside:
 
 | Function | Guard at the deletion | Without facts | With facts |
@@ -892,6 +907,9 @@ the facts, one is set aside:
 | `fifteenth` | `let user = GUEST + user;` then `if self.policy.authorize(user)` | reported | reported: `user` is no longer only the parameter |
 | `sixteenth` | `user = GUEST;` then `if self.policy.authorize(user)` | reported | reported: `user` was reassigned |
 | `seventeenth` | `if self.policy.authorize(id)` | reported | reported: another parameter is checked |
+| `eighteenth` | `let (user, _) = (GUEST, user);` then `if self.backup.authorize(user)` | reported | reported: two variables are called `user` |
+| `nineteenth` | `if let Some(user) = Some(GUEST + user)` around the check | reported | reported: two variables are called `user` |
+| `twentieth` | the check inside a closure `\|user: u32\| …` | reported | reported: two variables are called `user` |
 
 `thirteenth` and `fourteenth` are guarded correctly and stay reported.
 The rule accepts only what it can compare node for node, so it leaves
@@ -921,8 +939,11 @@ What the rule does and does not establish:
   `authorize(id)` differ, and so do peers that name the same parameter
   differently; such a finding stays. What a caller passes for the
   parameter is not compared.
-- **A local that is not purely a parameter never matches.** A `let`
-  binding, a reassigned parameter and a constant are untracked values.
+- **An identifier that is not a proved immutable parameter never
+  matches.** A `let` or pattern binding, a closure parameter, a `mut`
+  parameter, a constant and an enum constructor are untracked values, so
+  a guard that contains one (`if let Ok(_) = …` for example) is never
+  accepted.
 - **The check itself is not analysed.** A finding set aside is one whose
   site runs under the same check as its peers. It is not proved
   authorised, which is why it is returned with its reason instead of

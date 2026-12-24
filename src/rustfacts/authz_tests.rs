@@ -217,12 +217,12 @@ mod with_parser {
         cpg
     }
 
-    /// Ten of the twenty-three mutations must carry a guard for it to
-    /// be expected. The cases written through `self.policy` share one
+    /// Ten of the twenty-six mutations must carry a guard for it to be
+    /// expected. The cases written through `self.policy` share one
     /// syntactic fingerprint, which must stay below that support.
     fn analysis(cpg: &CodePropertyGraph) -> AuthzAnalysis {
         let config = AuthzAnalysisConfig {
-            minimum_support: PopulationThreshold::new(10, 23),
+            minimum_support: PopulationThreshold::new(10, 26),
             minimum_population: 5,
             peer_scope: PeerScope::WholeProgram,
             ..AuthzAnalysisConfig::default()
@@ -253,6 +253,8 @@ mod with_parser {
         // `fourteenth` returns early when the check fails. `fifteenth`
         // shadows the user with another value, `sixteenth` reassigns it,
         // and `seventeenth` checks the row id instead of the user.
+        // `eighteenth` to `twentieth` rebind `user` in a tuple pattern,
+        // an `if let` and a closure parameter.
         let before = analysis(&cpg);
         let reported: Vec<&str> = before
             .findings
@@ -274,7 +276,10 @@ mod with_parser {
                 "fourteenth",
                 "fifteenth",
                 "sixteenth",
-                "seventeenth"
+                "seventeenth",
+                "eighteenth",
+                "nineteenth",
+                "twentieth"
             ]
         );
 
@@ -312,7 +317,10 @@ mod with_parser {
                 "fourteenth",
                 "fifteenth",
                 "sixteenth",
-                "seventeenth"
+                "seventeenth",
+                "eighteenth",
+                "nineteenth",
+                "twentieth"
             ]
         );
         assert_eq!(set_aside, ["fifth"]);

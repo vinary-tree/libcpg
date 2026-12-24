@@ -17,10 +17,11 @@
 //!
 //! The comparison is stricter than the syntactic one everywhere except
 //! the callee of a resolved call. Operators, field accesses and
-//! arguments must match; parameters, other names and literals are
-//! compared by their text; a local that is not purely a parameter never
-//! matches; a call inside the receiver is part of the shape; and every
-//! peer's guard must match, not one. A negated check, a check combined with another condition, a
+//! arguments must match; literals and member names are compared by
+//! their text; an identifier in a value position matches only when both
+//! the graph and the compiler's list of declared variables prove it is
+//! the same immutable parameter; a call inside the receiver is part of
+//! the shape; and every peer's guard must match, not one. A negated check, a check combined with another condition, a
 //! check of another constant, a site on the `else` branch, and a
 //! different check are therefore not accepted.
 //!
@@ -55,16 +56,19 @@ pub enum GuardToken {
     /// A call with no attached exact resolution: decided at run time or
     /// per instantiation, or written inside a macro call.
     UnresolvedCall,
-    /// A use of a function parameter and of nothing else, by the
-    /// parameter's name: every definition the graph traces the identifier
-    /// to is a parameter.
+    /// A use of an immutable function parameter, by the parameter's
+    /// name. Both the graph and the compiler must say so: every
+    /// definition the graph traces the identifier to is that parameter,
+    /// and it is the only variable of that name the compiler declares
+    /// anywhere in the function, closures included.
     Parameter(String),
-    /// An identifier the graph traces to some other definition: a `let`
-    /// binding, an assignment, a constant. Its value is not known to be
-    /// the peers', so a shape containing one never covers.
+    /// Any other identifier in a value position: a `let` or pattern
+    /// binding, a `mut` parameter, a constant, a name the facts do not
+    /// account for. Its value is not known to be the peers', so a shape
+    /// containing one never covers.
     UntrackedValue,
-    /// An identifier the graph traces to no definition, by its text: a
-    /// pattern (`Ok`, `Err`), a method name, a type.
+    /// The member name of a field access or method call, by its text. It
+    /// names no value.
     Name(String),
     /// A literal, by its source text, so `7u32` and `0` differ.
     Literal(String),
@@ -178,19 +182,12 @@ fn is_path_of_names(cpg: &CodePropertyGraph, node: NodeId) -> bool {
     true
 }
 
-/// What the graph's definition-use edges say the identifier at `node`
-/// refers to.
-enum Definitions {
-    /// No definition reaches it.
-    None,
-    /// Every definition that reaches it is a function parameter.
-    OnlyParameters,
-    /// Some definition that reaches it is something else.
-    Other,
-}
-
-fn definitions_of(cpg: &CodePropertyGraph, node: NodeId) -> Definitions {
-    let mut found = Definitions::None;
+/// The one parameter node every definition-use edge into the identifier
+/// at `node` comes from. `None` when no such edge exists, when one comes
+/// from anything else (a `let` binding, an assignment, a constant), or
+/// when they come from more than one parameter.
+fn only_parameter_definition(cpg: &CodePropertyGraph, node: NodeId) -> Option<NodeId> {
+    let mut parameter = None;
     for edge in cpg.incoming_edges(node) {
         if !matches!(
             edge.kind,
@@ -198,12 +195,71 @@ fn definitions_of(cpg: &CodePropertyGraph, node: NodeId) -> Definitions {
         ) {
             continue;
         }
-        match cpg.node(edge.source).map(|source| &source.kind) {
-            Some(CpgNodeKind::Parameter { .. }) => found = Definitions::OnlyParameters,
-            _ => return Definitions::Other,
+        let source = cpg.node(edge.source)?;
+        if !matches!(source.kind, CpgNodeKind::Parameter { .. })
+            || parameter.is_some_and(|known| known != edge.source)
+        {
+            return None;
         }
+        parameter = Some(edge.source);
     }
-    found
+    parameter
+}
+
+/// Whether the identifier `name` at `node` is proved to be an immutable
+/// parameter of the function around it.
+///
+/// The syntactic graph alone cannot prove it: its definition-use edges
+/// do not see a binding made by a pattern or a closure parameter. The
+/// compiler's list of declared variables does. The identifier is the
+/// parameter when
+///
+/// 1. every definition-use edge into it comes from one parameter node;
+/// 2. the compiler declares exactly one variable called `name` within
+///    the enclosing function's text, closures included, so nothing can
+///    shadow the parameter; and
+/// 3. that variable's name is the first thing in the parameter, so it is
+///    not `mut` and can be neither reassigned nor mutably borrowed.
+fn is_immutable_parameter(
+    cpg: &CodePropertyGraph,
+    facts: &RustUseFacts,
+    source: &str,
+    node: NodeId,
+    name: &str,
+) -> bool {
+    let Some(parameter) = only_parameter_definition(cpg, node) else {
+        return false;
+    };
+    let Some(parameter_start) = cpg.node(parameter).map(|found| found.range.start as usize) else {
+        return false;
+    };
+    let Some(function) = cpg.ast_ancestors(node).into_iter().find_map(|ancestor| {
+        cpg.node(ancestor)
+            .filter(|found| matches!(found.kind, CpgNodeKind::Function { .. }))
+    }) else {
+        return false;
+    };
+    let (function_start, function_end) =
+        (function.range.start as usize, function.range.end as usize);
+    let mut declarations = facts.local_types().iter().filter(|local| {
+        function_start <= local.declaration_start
+            && local.declaration_end <= function_end
+            && source.get(local.declaration_start..local.declaration_end) == Some(name)
+    });
+    match (declarations.next(), declarations.next()) {
+        (Some(only), None) => only.declaration_start == parameter_start,
+        _ => false,
+    }
+}
+
+/// Whether the identifier at `node` is the member name of the field
+/// access or method call that is its parent.
+fn is_member_name(cpg: &CodePropertyGraph, node: NodeId, name: &str) -> bool {
+    cpg.ast_parent(node).is_some_and(|parent| {
+        cpg.node(parent).is_some_and(
+            |found| matches!(&found.kind, CpgNodeKind::MemberAccess { member } if &**member == name),
+        ) && ordered_children(cpg, parent).last() == Some(&node)
+    })
 }
 
 /// The shape of the guard rooted at `root`: its nodes in postorder, with
@@ -211,8 +267,9 @@ fn definitions_of(cpg: &CodePropertyGraph, node: NodeId) -> Definitions {
 ///
 /// The callee expression of a resolved call is left out when it is only
 /// a path of names. Identifiers and literals are named as
-/// [`GuardToken`] describes; every other node as the syntactic analysis
-/// names it.
+/// [`GuardToken`] describes, using the variables the compiler declared
+/// (`facts`) to decide what an identifier is; every other node as the
+/// syntactic analysis names it.
 ///
 /// `None` when the guard has more than [`MAX_GUARD_NODES`] nodes, names
 /// a node the graph does not hold, or the graph carries no source text
@@ -264,10 +321,12 @@ pub fn guard_shape(
                         }
                     },
                     CpgNodeKind::Identifier { name, .. } if children.is_empty() => {
-                        match definitions_of(cpg, node) {
-                            Definitions::OnlyParameters => GuardToken::Parameter(name.to_string()),
-                            Definitions::Other => GuardToken::UntrackedValue,
-                            Definitions::None => GuardToken::Name(name.to_string()),
+                        if is_immutable_parameter(cpg, facts, source, node, name) {
+                            GuardToken::Parameter(name.to_string())
+                        } else if is_member_name(cpg, node, name) {
+                            GuardToken::Name(name.to_string())
+                        } else {
+                            GuardToken::UntrackedValue
                         }
                     }
                     CpgNodeKind::Literal { .. } if children.is_empty() => GuardToken::Literal(
