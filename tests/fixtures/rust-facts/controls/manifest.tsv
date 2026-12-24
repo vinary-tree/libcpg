@@ -1,0 +1,5 @@
+# control	task	fixture	facts	tool	tool_version	table	agreement	explained	unsupported
+rustc-transfers	T9b	place_use.rs	place_use.use.complete	rustc borrow checker	rustc 1.97.0-nightly (66da6cae1 2026-04-20)	rustc-transfers.tsv	7	0	4
+codeql-call-targets	T9c	resolution.rs	resolution.use.complete	CodeQL static call targets	CodeQL CLI 2.26.4 with codeql/rust-all 0.2.20	codeql-call-targets.tsv	23	15	0
+prusti-authz	T9d	authz.rs	authz.use.complete	Prusti deductive verifier	Prusti 0.2.2	prusti-authz.tsv	23	2	1
+runtime-cancellation	T9e	cancellation_runtime.rs	cancellation_runtime.use.complete	the fixture compiled into the test and run	the toolchain that runs cargo test	-	-	-	-

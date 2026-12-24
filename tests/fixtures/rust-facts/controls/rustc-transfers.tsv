@@ -1,0 +1,12 @@
+# start_byte	end_byte	line	column	expression	facts	rustc	class
+131	140	7	17	pair.left	copy	copy	agreement
+157	167	8	16	pair.right	move	move	agreement
+261	271	13	16	pair.right	move	move	agreement
+730	741	39	17	names.first	move	move	agreement
+758	768	40	16	names.last	move	move	agreement
+944	948	51	23	side	copy	unsupported	unsupported: the place is a pattern binding, which a probe cannot replace
+989	993	52	22	name	move	unsupported	unsupported: the place is a pattern binding, which a probe cannot replace
+1095	1111	57	18	values[position]	copy	copy	agreement
+1189	1194	62	10	first	move	unsupported	unsupported: the place is a pattern binding, which a probe cannot replace
+1196	1200	62	17	rest	move	unsupported	unsupported: the place is a pattern binding, which a probe cannot replace
+1777	1787	90	25	pair.right	move	move	agreement

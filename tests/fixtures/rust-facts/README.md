@@ -66,5 +66,17 @@ return, a shadowed user, a reassigned user, a check of the row id, and
 parameter. Its
 recorded label is `/var/tmp/libcpg-rf-receipt/fixture/authz.rs`.
 
-All eight fact files were published by one driver executable, whose SHA-256
+`cancellation_runtime.use.complete` is the place-use fact file for
+`cancellation_runtime.rs`, also published with `--publish-use`. The
+source is the cancellation fixture made observable: each guard records
+its own drop in a counter and `Pause` is a future that suspends once, so
+a test can compile it in, cancel it at an await and see what was
+dropped. Its recorded label is
+`/var/tmp/libcpg-rf-receipt/fixture/cancellation_runtime.rs`.
+
+All nine fact files were published by one driver executable, whose SHA-256
 is `worker.sha256`.
+
+`controls/` holds the differential controls: one table per control, a
+manifest, and the CodeQL query. See
+`docs/components/rust-facts/controls.md`.

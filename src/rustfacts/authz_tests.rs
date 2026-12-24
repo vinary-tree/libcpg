@@ -227,7 +227,7 @@ proptest! {
 }
 
 #[cfg(feature = "lang-rust")]
-mod with_parser {
+pub(crate) mod with_parser {
     use super::super::join_tests::with_parser::graph;
     use super::super::tests::fixture_policy;
     use super::*;
@@ -237,10 +237,10 @@ mod with_parser {
     use crate::CodePropertyGraph;
 
     const LABEL: &str = "/var/tmp/libcpg-rf-receipt/fixture/authz.rs";
-    const SOURCE: &str = include_str!("../../tests/fixtures/rust-facts/authz.rs");
+    pub(crate) const SOURCE: &str = include_str!("../../tests/fixtures/rust-facts/authz.rs");
     const FILE: &[u8] = include_bytes!("../../tests/fixtures/rust-facts/authz.use.complete");
 
-    fn facts() -> RustUseFacts {
+    pub(crate) fn facts() -> RustUseFacts {
         let policy = UseIngestPolicy {
             expected_worker_sha256: fixture_policy().expected_worker_sha256,
             limits: UseWireLimits::local_test(),
@@ -251,7 +251,7 @@ mod with_parser {
 
     /// The fixture's graph with control dependence, which the analysis
     /// reads its guards from.
-    fn analysed_graph() -> CodePropertyGraph {
+    pub(crate) fn analysed_graph() -> CodePropertyGraph {
         let mut cpg = graph(SOURCE);
         PdgBuilder::default().build_all(&mut cpg);
         cpg
@@ -260,7 +260,7 @@ mod with_parser {
     /// Ten of the twenty-six mutations must carry a guard for it to be
     /// expected. The cases written through `self.policy` share one
     /// syntactic fingerprint, which must stay below that support.
-    fn analysis(cpg: &CodePropertyGraph) -> AuthzAnalysis {
+    pub(crate) fn analysis(cpg: &CodePropertyGraph) -> AuthzAnalysis {
         let config = AuthzAnalysisConfig {
             minimum_support: PopulationThreshold::new(10, 26),
             minimum_population: 5,
@@ -270,7 +270,7 @@ mod with_parser {
         analyze_builtin_authz(cpg, &config).expect("the built-in policy is valid")
     }
 
-    fn function_of(cpg: &CodePropertyGraph, found: &AuthzFinding) -> &'static str {
+    pub(crate) fn function_of(cpg: &CodePropertyGraph, found: &AuthzFinding) -> &'static str {
         let range = cpg.node(found.function).expect("node exists").range;
         let text = &SOURCE[range.start as usize..range.end as usize];
         let name_start = text.find("fn ").expect("a function") + 3;

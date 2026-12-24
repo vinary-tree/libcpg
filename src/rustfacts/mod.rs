@@ -117,6 +117,8 @@ mod consumers_tests;
 #[cfg(test)]
 mod control_tests;
 #[cfg(test)]
+mod controls_tests;
+#[cfg(test)]
 mod join_tests;
 #[cfg(test)]
 mod lifetimes_tests;

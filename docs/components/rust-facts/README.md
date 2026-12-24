@@ -1567,6 +1567,11 @@ scripts/verify-rust-facts.sh --driver   # also the compiler driver (needs nightl
 | `example` | `examples/rust_facts_refine.rs` | the worked example runs end to end |
 | `driver-test`, `driver-clippy` | the driver suite on its pinned compiler | the producer still emits what the wire contract describes |
 
+The `feature-test` step includes the facts side of the
+[differential controls](controls.md), which compare the facts with
+rustc's borrow checker, CodeQL, Prusti and a real cancellation; their
+tool side is `scripts/rust_facts_controls.py all`.
+
 Build output goes to `target/verification/rust-facts` (override with
 `RUST_FACTS_TARGET`). The `formal` step is also a gate of `scripts/verify.sh`.
 
@@ -1580,3 +1585,4 @@ Build output goes to `target/verification/rust-facts` (override with
 | Formal models | `formal/rocq/RustFacts*.v` |
 | Real driver output used in tests | `tests/fixtures/rust-facts/` |
 | Which analyses benefit | [consumer map](consumer-map.md) |
+| Independent tools asked to confirm the facts | [differential controls](controls.md) |

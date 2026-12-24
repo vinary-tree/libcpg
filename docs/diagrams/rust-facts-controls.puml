@@ -1,0 +1,50 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title How an independent tool is asked to confirm the compiler facts
+
+|#E5DBFF|Committed fixture|
+start
+:Rust source file\n(`place_use.rs`, `resolution.rs`, `authz.rs`,\n`cancellation_runtime.rs`);
+:Fact file the driver published for it;
+
+|#D0EBFF|libcpg test\n(`rustfacts::controls_tests`)|
+:Ingest the fact file and join it to the graph;
+:Write what the facts say, row by row\n(copied or moved, call target, finding kept or set aside);
+
+|#FFF3BF|Committed table|
+:Facts columns;
+note right
+  The table is the meeting point:
+  the test checks its first columns,
+  the script checks its last ones
+end note
+
+|#FFD8A8|Tool script\n(`scripts/rust_facts_controls.py`)|
+:Ask the tool the same question about the same source\n(rustc borrow checker, CodeQL, Prusti);
+:Classify each row;
+if (tool and facts contradict each other?) then (yes)
+  :disagreement:\nthe control fails; <<#FFC9C9>>
+  stop
+else (no)
+  :agreement, explained difference,\nor unsupported by the tool; <<#B2F2BB>>
+endif
+
+|#FFF3BF|Committed table|
+:Tool columns and class;
+
+|#C3FAE8|Manifest|
+:One row per control: fixture, fact file, tool,\ntool version, and the count of each class;
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#E5DBFF> | committed fixture and its fact file |
+  | <#D0EBFF> | libcpg side, run by `cargo test` |
+  | <#FFD8A8> | tool side, run by the script |
+  | <#FFF3BF> | committed table both sides must equal |
+  | <#B2F2BB> | row that does not contradict the facts |
+  | <#FFC9C9> | row that fails the control |
+  | <#C3FAE8> | manifest, checked by a test |
+end legend
+@enduml

@@ -1,0 +1,27 @@
+# function	libcpg	prusti	class
+baseline	not_reported	proved	agreement
+first	not_reported	proved	agreement
+second	not_reported	proved	agreement
+third	not_reported	proved	agreement
+fourth	not_reported	proved	agreement
+peer_six	not_reported	proved	agreement
+peer_seven	not_reported	proved	agreement
+peer_eight	not_reported	proved	agreement
+peer_nine	not_reported	proved	agreement
+peer_ten	not_reported	proved	agreement
+fifth	set_aside	proved	agreement
+sixth	kept	refuted	agreement
+seventh	kept	refuted	agreement
+eighth	kept	refuted	agreement
+ninth	kept	refuted	agreement
+tenth	kept	refuted	agreement
+eleventh	kept	refuted	agreement
+twelfth	kept	refuted	agreement
+thirteenth	kept	proved	explained: libcpg keeps a finding whose guard it cannot compare
+fourteenth	kept	proved	explained: libcpg keeps a finding whose guard it cannot compare
+fifteenth	kept	refuted	agreement
+sixteenth	kept	refuted	agreement
+seventeenth	kept	refuted	agreement
+eighteenth	kept	refuted	agreement
+nineteenth	kept	refuted	agreement
+twentieth	kept	unsupported	unsupported: this Prusti version cannot encode closures
