@@ -14,6 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{CfgEdgeKind, CodePropertyGraph, CpgEdgeKind, CpgNodeKind, NodeId};
 
+use super::ifds::{CallOverrides, CalleeRef};
 use super::projection::{GraphProjection, ProjectionKind};
 
 #[cfg(feature = "serde")]
@@ -176,6 +177,31 @@ pub fn call_graph_sccs(cpg: &CodePropertyGraph) -> SccDecomposition {
     decompose(SccProjection::CallGraph, nodes, adjacency)
 }
 
+/// Decomposes the call graph after replacing the callee of selected call
+/// sites.
+///
+/// `overrides` maps a call-site node to the callee a more precise source
+/// than the graph, such as a compiler, determined for it. For a call site
+/// with an entry, the graph's own call evidence at that node is ignored:
+/// [`CalleeRef::Resolved`] of a represented function contributes exactly
+/// that edge, and every other entry contributes none. A call site without an
+/// entry is read as [`call_graph_sccs`] reads it, so an empty map gives the
+/// same decomposition.
+///
+/// Pass the result, with the same map, to
+/// [`solve_summaries_with_overrides`](crate::solve_summaries_with_overrides):
+/// the solver evaluates callees first, so the components and the resolver
+/// must agree on every call.
+pub fn call_graph_sccs_with_overrides(
+    cpg: &CodePropertyGraph,
+    overrides: &CallOverrides,
+) -> SccDecomposition {
+    let nodes = sorted_nodes(cpg.functions().map(|node| node.id));
+    let edges = call_graph_edges_with_overrides(cpg, &nodes, overrides);
+    let adjacency = adjacency_from_edges(&nodes, edges);
+    decompose(SccProjection::CallGraph, nodes, adjacency)
+}
+
 /// Decomposes any deterministic [`GraphProjection`] into SCCs.
 ///
 /// The projection's canonical dense node order and sorted CSR successors feed
@@ -200,11 +226,31 @@ pub fn projection_sccs(projection: &GraphProjection) -> SccDecomposition {
 /// Both SCC analysis and the public call-graph projection consume this helper
 /// so their interpretation of CPG call encodings cannot drift apart.
 pub(crate) fn call_graph_edges(cpg: &CodePropertyGraph, nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
+    call_graph_edges_with_overrides(cpg, nodes, &CallOverrides::new())
+}
+
+/// [`call_graph_edges`] with the callee of each overridden call site taken
+/// from `overrides` instead of from the graph.
+pub(crate) fn call_graph_edges_with_overrides(
+    cpg: &CodePropertyGraph,
+    nodes: &[NodeId],
+    overrides: &CallOverrides,
+) -> Vec<(NodeId, NodeId)> {
     let node_indices = dense_node_indices(nodes);
     let mut edges = FxHashSet::default();
 
     for &caller in nodes {
         for source in function_scope_nodes(cpg, caller) {
+            match overrides.get(&source) {
+                Some(CalleeRef::Resolved(target)) => {
+                    if node_indices.contains_key(target) {
+                        edges.insert((caller, *target));
+                    }
+                    continue;
+                }
+                Some(CalleeRef::External(_) | CalleeRef::Unresolved(_)) => continue,
+                None => {}
+            }
             if let Some(node) = cpg.node(source) {
                 if let CpgNodeKind::Call {
                     target: Some(target),

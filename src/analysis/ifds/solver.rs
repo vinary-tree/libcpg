@@ -6,9 +6,13 @@ use std::sync::Arc;
 use crate::{CfgEdgeKind, CodePropertyGraph, CpgEdgeKind, CpgNodeKind, NodeId};
 
 use super::{
-    CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue, IfdsOutput, Lattice, SummaryCtx, SummaryDomain,
+    CallOverrides, CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue, IfdsOutput, Lattice, SummaryCtx,
+    SummaryDomain,
 };
-use crate::analysis::{call_graph_sccs, function_scope_nodes, SccDecomposition, SccProjection};
+use crate::analysis::{
+    call_graph_sccs, call_graph_sccs_with_overrides, function_scope_nodes, SccDecomposition,
+    SccProjection,
+};
 
 /// Solves procedure summaries with the CPG's evidence-bounded call resolver.
 ///
@@ -40,6 +44,60 @@ pub fn solve_summaries_with_resolver<D: SummaryDomain>(
     caps: &IfdsCaps,
     resolve: &dyn Fn(NodeId) -> CalleeRef,
 ) -> IfdsOutput<D> {
+    let expected = call_graph_sccs(cpg);
+    solve_over(cpg, domain, call_graph, &expected, caps, resolve)
+}
+
+/// Solves procedure summaries with the callee of selected call sites
+/// replaced by `overrides`.
+///
+/// `call_graph` must be
+/// [`call_graph_sccs_with_overrides`]`(cpg, overrides)` for the same map;
+/// any other decomposition is rejected as [`IfdsIssue::StaleCallGraph`].
+/// That requirement is what keeps the result sound: the solver evaluates a
+/// function after the functions it calls and iterates a recursive component
+/// to a fixed point, so an override that adds a call the graph lacks must
+/// also be an edge of the components.
+///
+/// A call site without an entry is resolved as [`solve_summaries`] resolves
+/// it. An entry naming a node that is not a represented function is given to
+/// the domain as [`CalleeRef::Unresolved`], matching the edge it does not
+/// contribute. With an empty map the result equals [`solve_summaries`].
+pub fn solve_summaries_with_overrides<D: SummaryDomain>(
+    cpg: &CodePropertyGraph,
+    domain: &D,
+    call_graph: &SccDecomposition,
+    caps: &IfdsCaps,
+    overrides: &CallOverrides,
+) -> IfdsOutput<D> {
+    let expected = call_graph_sccs_with_overrides(cpg, overrides);
+    let resolver = |call_site| match overrides.get(&call_site) {
+        Some(CalleeRef::Resolved(target)) => {
+            if cpg
+                .node(*target)
+                .is_some_and(|node| matches!(node.kind, CpgNodeKind::Function { .. }))
+            {
+                CalleeRef::Resolved(*target)
+            } else {
+                CalleeRef::Unresolved(call_label(cpg, call_site, caps))
+            }
+        }
+        Some(other) => other.clone(),
+        None => default_callee_ref(cpg, call_site, caps),
+    };
+    solve_over(cpg, domain, call_graph, &expected, caps, &resolver)
+}
+
+/// The solver proper. `expected` is the decomposition `call_graph` must
+/// equal: the one implied by the calls `resolve` will report.
+fn solve_over<D: SummaryDomain>(
+    cpg: &CodePropertyGraph,
+    domain: &D,
+    call_graph: &SccDecomposition,
+    expected: &SccDecomposition,
+    caps: &IfdsCaps,
+    resolve: &dyn Fn(NodeId) -> CalleeRef,
+) -> IfdsOutput<D> {
     let mut output = IfdsOutput::default();
     let functions: Vec<_> = cpg.functions().map(|node| node.id).collect();
     let mut functions = functions;
@@ -56,7 +114,7 @@ pub fn solve_summaries_with_resolver<D: SummaryDomain>(
         return output;
     }
 
-    output.issues = validate_call_graph(cpg, call_graph, &functions);
+    output.issues = validate_call_graph(cpg, call_graph, expected, &functions);
     if !output.issues.is_empty() {
         return output;
     }
@@ -111,6 +169,7 @@ pub fn solve_summaries_with_resolver<D: SummaryDomain>(
 fn validate_call_graph(
     cpg: &CodePropertyGraph,
     call_graph: &SccDecomposition,
+    implied_by_calls: &SccDecomposition,
     functions: &[NodeId],
 ) -> BTreeSet<IfdsIssue> {
     let mut issues = BTreeSet::new();
@@ -195,7 +254,7 @@ fn validate_call_graph(
         issues.insert(IfdsIssue::CyclicCondensation);
     }
 
-    if call_graph != &call_graph_sccs(cpg) {
+    if call_graph != implied_by_calls {
         issues.insert(IfdsIssue::StaleCallGraph);
     }
     issues

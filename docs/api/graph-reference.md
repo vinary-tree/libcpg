@@ -369,6 +369,11 @@ The feature-free interprocedural framework evaluates a caller-defined
 |---|---|---|
 | `solve_summaries` | `fn<D: SummaryDomain>(&CodePropertyGraph, &D, &SccDecomposition, &IfdsCaps) -> IfdsOutput<D>` | Ordered summaries and completeness evidence using the built-in call-site resolver. |
 | `solve_summaries_with_resolver` | `fn<D: SummaryDomain>(&CodePropertyGraph, &D, &SccDecomposition, &IfdsCaps, &dyn Fn(NodeId) -> CalleeRef) -> IfdsOutput<D>` | The same fixed point with caller-authoritative external/unresolved resolution. |
+| `solve_summaries_with_overrides` | `fn<D: SummaryDomain>(&CodePropertyGraph, &D, &SccDecomposition, &IfdsCaps, &CallOverrides) -> IfdsOutput<D>` | The same fixed point with the callee of each call site in the map replaced. The decomposition must be `call_graph_sccs_with_overrides` for the same map. |
+| `call_graph_sccs_with_overrides` | `fn(&CodePropertyGraph, &CallOverrides) -> SccDecomposition` | The call-graph components with each overridden call read from the map; equals `call_graph_sccs` for an empty map. |
+| `analyze_effects_with_overrides` | `fn(&CodePropertyGraph, &SccDecomposition, &IfdsCaps, &CallOverrides) -> EffectAnalysis` | Effect summaries over the overridden call graph. |
+
+`CallOverrides` is `BTreeMap<NodeId, CalleeRef>`, keyed by call-site node.
 
 `SummaryDomain` declares an ordered finite `Fact`, a summary implementing
 `analysis::ifds::Lattice`, `seed_facts`, and `summarize`. The crate-root alias

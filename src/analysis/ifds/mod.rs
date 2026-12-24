@@ -9,9 +9,10 @@ mod domain;
 mod solver;
 
 pub use domain::{
-    CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue, IfdsOutput, Lattice, SummaryCtx, SummaryDomain,
+    CallOverrides, CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue, IfdsOutput, Lattice, SummaryCtx,
+    SummaryDomain,
 };
-pub use solver::{solve_summaries, solve_summaries_with_resolver};
+pub use solver::{solve_summaries, solve_summaries_with_overrides, solve_summaries_with_resolver};
 
 #[cfg(test)]
 mod tests;

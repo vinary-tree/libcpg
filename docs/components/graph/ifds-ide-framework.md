@@ -56,6 +56,21 @@ pub fn solve_summaries_with_resolver<D: SummaryDomain>(
     caps: &IfdsCaps,
     resolve: &dyn Fn(NodeId) -> CalleeRef,
 ) -> IfdsOutput<D>;
+
+pub type CallOverrides = BTreeMap<NodeId, CalleeRef>;
+
+pub fn call_graph_sccs_with_overrides(
+    cpg: &CodePropertyGraph,
+    overrides: &CallOverrides,
+) -> SccDecomposition;
+
+pub fn solve_summaries_with_overrides<D: SummaryDomain>(
+    cpg: &CodePropertyGraph,
+    domain: &D,
+    call_graph: &SccDecomposition,
+    caps: &IfdsCaps,
+    overrides: &CallOverrides,
+) -> IfdsOutput<D>;
 ```
 
 The trait's canonical name is
@@ -70,6 +85,43 @@ between `join` and `subsumes`, and upper-bound containment on every candidate.
 It reports `IfdsIssue::LatticeLaw` if that executable contract is contradicted.
 The checks cannot prove associativity, commutativity, domain monotonicity, or
 distributivity; those remain obligations of the domain and its tests.
+
+### Replacing the callee of selected calls
+
+A caller may know the callee of some calls better than the graph does; a
+compiler's resolution of a method call is the usual case. A **call
+override** is an entry of `CallOverrides`: a call-site node and the
+`CalleeRef` to use for it. A call site without an entry keeps the graph's
+answer.
+
+Two things read a call's target, and they must agree:
+
+- the **call-graph components**, which fix the order of work: a function
+  is evaluated after the functions it calls, and a recursive group is
+  iterated to a fixed point;
+- the **resolver**, which tells a domain which summary to compose at the
+  call.
+
+A resolver that reports a call the components lack would have its callee
+evaluated too late, or a recursion evaluated once.
+`solve_summaries_with_resolver` cannot prevent that, so it is suitable only
+for marking calls external or unresolved. To add or redirect a resolved
+call, build the components with `call_graph_sccs_with_overrides` and solve
+with `solve_summaries_with_overrides`, passing the same map to both. The
+solver recomputes the components from the map and rejects any other
+decomposition as `IfdsIssue::StaleCallGraph`.
+
+| Entry for a call site | Edge in the call graph | What the domain is told |
+|---|---|---|
+| none | the graph's own | the graph's own |
+| `Resolved(f)`, `f` a function of the graph | caller → `f` only | `Resolved(f)` |
+| `Resolved(n)`, `n` not a function | none | `Unresolved` |
+| `External` or `Unresolved` | none | the entry |
+
+With an empty map both functions equal their plain counterparts.
+`analyze_effects_with_overrides` is the effect analysis over such a map,
+and [`rustfacts::call_overrides`](../rust-facts/README.md#summaries-over-the-compiler-resolved-call-graph)
+builds one from Rust compiler facts.
 
 ## Domain responsibilities
 

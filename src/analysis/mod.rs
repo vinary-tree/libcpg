@@ -201,7 +201,8 @@ pub use dsm::{
 };
 
 pub use effects::{
-    analyze_effects, effect_summaries, EffectAnalysis, EffectSummary, Place, Purity,
+    analyze_effects, analyze_effects_with_overrides, effect_summaries, EffectAnalysis,
+    EffectSummary, Place, Purity,
 };
 
 pub use expression_equivalence::{
@@ -250,8 +251,9 @@ pub use heap::{
 };
 
 pub use ifds::{
-    solve_summaries, solve_summaries_with_resolver, CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue,
-    IfdsOutput, Lattice as IfdsLattice, SummaryCtx, SummaryDomain,
+    solve_summaries, solve_summaries_with_overrides, solve_summaries_with_resolver, CallOverrides,
+    CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue, IfdsOutput, Lattice as IfdsLattice, SummaryCtx,
+    SummaryDomain,
 };
 
 pub use induction::{
@@ -332,8 +334,8 @@ pub use sdg::{
 
 pub(crate) use scc::function_scope_nodes;
 pub use scc::{
-    call_graph_sccs, control_flow_sccs, projection_sccs, SccAnalysisError, SccComponent,
-    SccCondensationEdge, SccDecomposition, SccProjection,
+    call_graph_sccs, call_graph_sccs_with_overrides, control_flow_sccs, projection_sccs,
+    SccAnalysisError, SccComponent, SccCondensationEdge, SccDecomposition, SccProjection,
 };
 
 pub use smells::{architecture_smells, ArchSmell, ArchSmellKind, SmellOptions};

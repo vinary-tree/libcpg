@@ -3,7 +3,9 @@ use std::collections::{BTreeSet, VecDeque};
 use proptest::prelude::*;
 
 use super::*;
-use crate::analysis::{call_graph_sccs, function_scope_nodes, SccProjection};
+use crate::analysis::{
+    call_graph_sccs, call_graph_sccs_with_overrides, function_scope_nodes, SccProjection,
+};
 use crate::{
     CodePropertyGraph, CpgEdgeKind, CpgNode, CpgNodeKind, Language, MethodSignature, NodeId,
     SourceRange, Visibility,
@@ -782,6 +784,208 @@ proptest! {
         }
         if high.capped {
             prop_assert!(low.capped);
+        }
+    }
+}
+
+/// A graph of `function_count` functions and one call node per entry of
+/// `sites`: `(caller, callee the graph records, if any)`. Call `i` has node
+/// id `3_000 + i`.
+fn site_fixture(function_count: usize, sites: &[(usize, Option<usize>)]) -> CodePropertyGraph {
+    let mut cpg = CodePropertyGraph::new(Language::Rust);
+    let functions: Vec<_> = (0..function_count)
+        .map(|index| {
+            cpg.add_node_with_id(node(10 + index as u32, function_kind(&format!("f{index}"))))
+        })
+        .collect();
+    for (index, &(caller, callee)) in sites.iter().enumerate() {
+        let call = cpg.add_node_with_id(node(
+            3_000 + index as u32,
+            CpgNodeKind::Call {
+                target: callee.map(|callee| functions[callee]),
+                is_method: false,
+            },
+        ));
+        connect_ast(&mut cpg, functions[caller], call);
+    }
+    cpg
+}
+
+/// What an override says about one call, as a test input.
+#[derive(Debug, Clone, Copy)]
+enum Supplied {
+    Keep,
+    Function(usize),
+    External,
+    Unresolved,
+    NotAFunction,
+}
+
+fn supplied() -> impl Strategy<Value = Supplied> {
+    prop_oneof![
+        3 => Just(Supplied::Keep),
+        3 => (0usize..6).prop_map(Supplied::Function),
+        1 => Just(Supplied::External),
+        1 => Just(Supplied::Unresolved),
+        1 => Just(Supplied::NotAFunction),
+    ]
+}
+
+/// The override map for `choices`, and the caller-to-callee edges that
+/// result once each overridden call is read from the map.
+fn overrides_and_edges(
+    function_count: usize,
+    sites: &[(usize, Option<usize>)],
+    choices: &[Supplied],
+) -> (CallOverrides, Vec<(usize, usize)>) {
+    let mut overrides = CallOverrides::new();
+    let mut edges = Vec::with_capacity(sites.len());
+    for (index, (&(caller, recorded), &choice)) in sites.iter().zip(choices).enumerate() {
+        let site = NodeId::new(3_000 + index as u32);
+        match choice {
+            Supplied::Keep => edges.extend(recorded.map(|callee| (caller, callee))),
+            Supplied::Function(callee) => {
+                let callee = callee % function_count;
+                overrides.insert(site, CalleeRef::Resolved(NodeId::new(10 + callee as u32)));
+                edges.push((caller, callee));
+            }
+            Supplied::External => {
+                overrides.insert(site, CalleeRef::External("elsewhere".into()));
+            }
+            Supplied::Unresolved => {
+                overrides.insert(site, CalleeRef::Unresolved("unknown".into()));
+            }
+            Supplied::NotAFunction => {
+                // The call node itself: present in the graph, not a function.
+                overrides.insert(site, CalleeRef::Resolved(site));
+            }
+        }
+    }
+    (overrides, edges)
+}
+
+fn sites(function_count: usize) -> impl Strategy<Value = Vec<(usize, Option<usize>)>> {
+    prop::collection::vec(
+        (0..function_count, prop::option::of(0..function_count)),
+        0..12,
+    )
+}
+
+#[test]
+fn an_override_can_add_remove_and_redirect_a_call() {
+    // f0 calls f1 in the graph and has one call the graph cannot resolve;
+    // f1 calls f0 in the graph.
+    let cpg = site_fixture(3, &[(0, Some(1)), (0, None), (1, Some(0))]);
+    let plain = solve_summaries(
+        &cpg,
+        &ReachDomain,
+        &call_graph_sccs(&cpg),
+        &IfdsCaps::default(),
+    );
+    let f = |index: u32| NodeId::new(10 + index);
+    assert_eq!(plain.summaries[&f(0)].0, BTreeSet::from([f(0), f(1)]));
+
+    // The second call reaches f2; f1's call leaves the program.
+    let overrides = CallOverrides::from([
+        (NodeId::new(3_001), CalleeRef::Resolved(f(2))),
+        (NodeId::new(3_002), CalleeRef::External("elsewhere".into())),
+    ]);
+    let call_graph = call_graph_sccs_with_overrides(&cpg, &overrides);
+    assert!(call_graph
+        .components
+        .iter()
+        .all(|component| !component.cyclic));
+    let refined = solve_summaries_with_overrides(
+        &cpg,
+        &ReachDomain,
+        &call_graph,
+        &IfdsCaps::default(),
+        &overrides,
+    );
+    assert!(refined.is_complete());
+    assert_eq!(
+        refined.summaries[&f(0)].0,
+        BTreeSet::from([f(0), f(1), f(2)])
+    );
+    assert_eq!(refined.summaries[&f(1)].0, BTreeSet::from([f(1)]));
+}
+
+#[test]
+fn the_components_of_another_call_graph_are_refused() {
+    let cpg = site_fixture(2, &[(0, None)]);
+    let overrides =
+        CallOverrides::from([(NodeId::new(3_000), CalleeRef::Resolved(NodeId::new(11)))]);
+    // The graph's own components lack the edge the override adds.
+    let stale = solve_summaries_with_overrides(
+        &cpg,
+        &ReachDomain,
+        &call_graph_sccs(&cpg),
+        &IfdsCaps::default(),
+        &overrides,
+    );
+    assert_eq!(stale.issues, BTreeSet::from([IfdsIssue::StaleCallGraph]));
+    assert!(stale.summaries.is_empty());
+    // And the override-aware components are refused by the plain solver.
+    let stale = solve_summaries(
+        &cpg,
+        &ReachDomain,
+        &call_graph_sccs_with_overrides(&cpg, &overrides),
+        &IfdsCaps::default(),
+    );
+    assert_eq!(stale.issues, BTreeSet::from([IfdsIssue::StaleCallGraph]));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn empty_overrides_equal_the_unmodified_solver(
+        (function_count, sites) in (1usize..=6).prop_flat_map(|count| (Just(count), sites(count))),
+    ) {
+        let cpg = site_fixture(function_count, &sites);
+        let empty = CallOverrides::new();
+        let call_graph = call_graph_sccs(&cpg);
+        prop_assert_eq!(&call_graph, &call_graph_sccs_with_overrides(&cpg, &empty));
+        let plain = solve_summaries(&cpg, &ReachDomain, &call_graph, &IfdsCaps::default());
+        let overridden = solve_summaries_with_overrides(
+            &cpg, &ReachDomain, &call_graph, &IfdsCaps::default(), &empty,
+        );
+        prop_assert_eq!(plain, overridden);
+    }
+
+    #[test]
+    fn every_resolved_override_is_an_edge_of_the_components(
+        (function_count, sites, choices) in (1usize..=6).prop_flat_map(|count| {
+            (Just(count), sites(count), prop::collection::vec(supplied(), 12))
+        }),
+    ) {
+        let cpg = site_fixture(function_count, &sites);
+        let (overrides, edges) = overrides_and_edges(function_count, &sites, &choices);
+        let call_graph = call_graph_sccs_with_overrides(&cpg, &overrides);
+
+        // Each call the overrides resolve to a function joins the caller's
+        // component to the callee's, or lies inside one component.
+        for (&site, callee) in &overrides {
+            let CalleeRef::Resolved(callee) = callee else { continue };
+            let Some(&callee_component) = call_graph.component_by_node.get(callee) else {
+                continue;
+            };
+            let caller = sites[(site.as_u32() - 3_000) as usize].0;
+            let caller_component = call_graph.component_by_node[&NodeId::new(10 + caller as u32)];
+            let joined = call_graph.condensation_edges.iter().any(|edge| {
+                edge.source == caller_component && edge.target == callee_component
+            });
+            prop_assert!(caller_component == callee_component || joined);
+        }
+
+        // So the summaries are exactly reachability over the overridden calls.
+        let output = solve_summaries_with_overrides(
+            &cpg, &ReachDomain, &call_graph, &IfdsCaps::default(), &overrides,
+        );
+        prop_assert!(output.is_complete());
+        let oracle = brute_reachability(function_count, &edges);
+        for (index, reached) in oracle.iter().enumerate() {
+            prop_assert_eq!(&output.summaries[&NodeId::new(10 + index as u32)].0, reached);
         }
     }
 }

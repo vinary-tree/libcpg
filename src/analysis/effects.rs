@@ -15,8 +15,9 @@ use super::dataflow::{
     fold_binary, fold_unary, literal_value, ConstLattice, ConstValue, Lattice as DataflowLattice,
 };
 use super::{
-    function_scope_nodes, solve_summaries, CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue,
-    IfdsLattice, IfdsOutput, SccDecomposition, SummaryCtx, SummaryDomain,
+    function_scope_nodes, solve_summaries, solve_summaries_with_overrides, CallOverrides,
+    CalleeRef, IfdsCapEvent, IfdsCaps, IfdsIssue, IfdsLattice, IfdsOutput, SccDecomposition,
+    SummaryCtx, SummaryDomain,
 };
 use crate::builder::call_arguments;
 
@@ -211,6 +212,26 @@ pub fn analyze_effects(
 ) -> EffectAnalysis {
     let domain = EffectDomain::new(cpg);
     let output = solve_summaries(cpg, &domain, call_graph, caps);
+    effect_output(output)
+}
+
+/// Computes effect summaries with the callee of selected call sites
+/// replaced by `overrides`.
+///
+/// `call_graph` must be
+/// [`call_graph_sccs_with_overrides`](crate::call_graph_sccs_with_overrides)
+/// for the same map. An overridden call composes the summary of the function
+/// the override names, or makes its caller impure when the override says the
+/// callee is external or unresolved. With an empty map the result equals
+/// [`analyze_effects`].
+pub fn analyze_effects_with_overrides(
+    cpg: &CodePropertyGraph,
+    call_graph: &SccDecomposition,
+    caps: &IfdsCaps,
+    overrides: &CallOverrides,
+) -> EffectAnalysis {
+    let domain = EffectDomain::new(cpg);
+    let output = solve_summaries_with_overrides(cpg, &domain, call_graph, caps, overrides);
     effect_output(output)
 }
 

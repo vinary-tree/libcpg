@@ -159,6 +159,37 @@ effect domain might use a top/unknown effect. Treating either `External` or
 `Unresolved` as no effect is a domain policy that requires explicit
 justification.
 
+## Replacing the callee of selected calls
+
+A resolver passed to `solve_summaries_with_resolver` may only make a call
+external or unresolved. If it reported a resolved callee the graph lacks,
+that callee could be evaluated after its caller. To add or redirect a
+resolved call, pass one map to both the component computation and the
+solver:
+
+```rust
+use libcpg::{
+    call_graph_sccs_with_overrides, solve_summaries_with_overrides, CallOverrides, CalleeRef,
+    CodePropertyGraph, IfdsCaps, NodeId, SummaryDomain,
+};
+
+fn solve_with_known_callee<D: SummaryDomain>(
+    cpg: &CodePropertyGraph,
+    domain: &D,
+    call_site: NodeId,
+    callee: NodeId,
+) -> libcpg::IfdsOutput<D> {
+    let overrides = CallOverrides::from([(call_site, CalleeRef::Resolved(callee))]);
+    let components = call_graph_sccs_with_overrides(cpg, &overrides);
+    solve_summaries_with_overrides(cpg, domain, &components, &IfdsCaps::default(), &overrides)
+}
+```
+
+The solver rejects components built from any other map as
+`IfdsIssue::StaleCallGraph`. See
+[the framework page](../components/graph/ifds-ide-framework.md#replacing-the-callee-of-selected-calls)
+for the rule each kind of entry follows.
+
 ## Choosing caps
 
 Start from `IfdsCaps::default()` and adjust against measured program sizes:

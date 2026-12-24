@@ -34,6 +34,16 @@ pub enum CalleeRef {
     Unresolved(Arc<str>),
 }
 
+/// Callees supplied for selected call sites, keyed by call-site node.
+///
+/// An entry replaces what the graph says about that call, both when the
+/// call graph is decomposed
+/// ([`call_graph_sccs_with_overrides`](crate::call_graph_sccs_with_overrides))
+/// and when a summary domain resolves the call
+/// ([`solve_summaries_with_overrides`](crate::solve_summaries_with_overrides)).
+/// A call site without an entry keeps the graph's answer.
+pub type CallOverrides = BTreeMap<NodeId, CalleeRef>;
+
 /// Explicit resource bounds for one summary-solving run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
