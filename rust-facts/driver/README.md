@@ -360,3 +360,50 @@ closure, and a variable taken by value by an `async move` block), three
 captures excluded as `async fn` parameters, three suspension points at
 `leaf(1).await`, `inner.await` and `leaf(2).await`, and the two `yield`
 expressions of a source-level generator.
+
+### Call resolution and variable types
+
+The scan also says which definition each call reaches, and four type
+properties of each variable. Row layouts are in
+[`../wire/docs/use-v1.md`](../wire/docs/use-v1.md).
+
+**Calls.** Every `Call` terminator is a candidate, counted in a fourth
+per-body ledger. A call whose span is not user text is counted as
+excluded. For the others the scanner looks at the callee:
+
+```text
+CLASSIFY-CALL(callee, calling body):
+  callee is not a function item          -> indirect
+  callee is an intrinsic                 -> builtin
+  callee is not a trait's method         -> static
+  s := the compiler's selection for (trait, receiver type) in the caller
+  s is one impl that defines the method  -> trait-impl
+  s is one impl that keeps the default   -> trait-provided
+  s is the dyn object implementation     -> virtual
+  s is a bound of the calling body       -> generic
+  s is another compiler-provided impl    -> builtin
+  no selection                           -> unresolved
+```
+
+The selection is asked with `codegen_select_candidate` in the calling
+body's own environment, without revealing opaque types. Asking the higher
+level `Instance::try_resolve` is not possible at this phase: it refuses a
+provided trait method before code generation.
+
+For a virtual or generic call the scanner lists the trait's `impl`s
+(`all_impls`) and emits one candidate for each whose method is written in
+the admitted file. The complete flag is set when every `impl` the compiler
+can see was emitted and neither limit was reached: at most 4,096 `impl`s
+are examined per call and at most 256 candidates emitted
+(`candidates_complete`, invariant D3).
+
+**Variable types.** For each user variable of a body the scanner asks
+whether its type is `Copy`, `Send` and `Sync`, and whether a value needs
+dropping. A type that contains an opaque type or coroutine state is
+reported as undecided for all four: answering would run the borrow
+checker, which consumes the representation the scanner reads
+(`classify_local_type`, invariant D4).
+
+`tests/resolution.rs` pins, for the fixture, the kind, flags, reached
+definition and candidates of all 38 calls, and the four properties of
+variables of each kind of type. Formal model: `formal/rocq/RustFactsResolution.v` (D0 to D5).

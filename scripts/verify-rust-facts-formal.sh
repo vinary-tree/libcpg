@@ -28,6 +28,9 @@ models=(
     "RustFactsUseJoin|T|10|14|src/rustfacts/uses_tests.rs|src/rustfacts/uses.rs"
     "RustFactsClosures|C|6|10|src/rustfacts/closures_tests.rs|src/rustfacts/closures.rs"
     "RustFactsLifetimes|L|4|7|src/rustfacts/lifetimes_tests.rs|src/rustfacts/lifetimes.rs"
+    "RustFactsResolutionWire|V|8|12|rust-facts/wire/tests/resolution.rs|rust-facts/wire/src/resolution.rs"
+    "RustFactsResolution|D|6|9|rust-facts/driver/tests/resolution.rs|rust-facts/driver/src/resolution.rs"
+    "RustFactsCallJoin|G|6|9|src/rustfacts/resolution_tests.rs|src/rustfacts/resolution.rs"
 )
 
 mkdir -p target/verification

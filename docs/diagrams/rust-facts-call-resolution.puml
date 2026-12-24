@@ -1,0 +1,72 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title Which definition a call reaches, from compiler facts
+
+|Pinned driver|
+start
+:For each call terminator written in the source:\nread the callee the compiler named; <<#DBE4FF>>
+if (callee is a trait method?) then (yes)
+  :Ask the compiler which implementation\nit selects in the calling body; <<#DBE4FF>>
+  switch (selection)
+  case (one impl)
+    :trait-impl, or trait-provided when\nthe impl keeps the trait's body; <<#DBE4FF>>
+  case (dyn object)
+    :virtual; <<#DBE4FF>>
+  case (bound of the caller)
+    :generic; <<#DBE4FF>>
+  case (compiler built-in)
+    :builtin; <<#DBE4FF>>
+  case (none)
+    :unresolved; <<#DBE4FF>>
+  endswitch
+else (no)
+  :static (function or inherent method),\nbuiltin (intrinsic) or indirect (a value); <<#DBE4FF>>
+endif
+:For a virtual or generic call: list the methods\nof the trait's impls written in this file,\nand say whether that is every visible impl; <<#DBE4FF>>
+:For each user variable: ask Copy, Send, Sync\nand whether a value needs dropping; <<#DBE4FF>>
+:Publish call rows (0x8008), candidate rows (0x8009),\none ledger per body (0x800A) and type rows (0x800B); <<#DBE4FF>>
+
+|rustfacts::ingest_published_uses|
+if (receipt, rows, ranges and candidate counts\nvalid for this exact source?) then (no)
+  :RustFactError; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:RustUseFacts: calls(), call_candidates(), local_types(); <<#C3FAE8>>
+
+|rustfacts::join_call_resolutions|
+if (graph carries the source\nthe facts describe?) then (no)
+  :JoinRefusal; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Call node = the one call or operator node whose range is\nthe call's range without enclosing parentheses; <<#E5DBFF>>
+:Definition node = the smallest function or closure node\ncontaining the reached definition's name; <<#E5DBFF>>
+
+|ResolutionJoin::targets_at|
+switch (kind of the attached call)
+case (static, trait-impl,\ntrait-provided)
+  if (definition located?) then (yes)
+    :One(definition); <<#B2F2BB>>
+  else (no)
+    :Elsewhere; <<#B2F2BB>>
+  endif
+case (virtual, generic)
+  :OneOf(located candidates),\ncomplete only when flagged\nand every candidate located; <<#FFF3BF>>
+case (builtin, indirect,\nunresolved)
+  :Unknown; <<#F1F3F5>>
+endswitch
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#DBE4FF> | produced by the compiler driver |
+  | <#E5DBFF> | pairing by byte range |
+  | <#C3FAE8> | verified intermediate value |
+  | <#B2F2BB> | exactly one definition, valid for this build only |
+  | <#FFF3BF> | a set of possible definitions |
+  | <#F1F3F5> | the compiler names no definition |
+  | <#FFC9C9> | typed refusal, nothing returned |
+end legend
+@enduml

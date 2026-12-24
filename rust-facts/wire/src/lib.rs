@@ -11,6 +11,7 @@ pub mod control;
 pub mod events;
 mod model;
 pub mod receipt;
+pub mod resolution;
 pub mod uses;
 pub use model::{
     Artifact, Body, Error, Extension, Input, Ledger, Limits, Site, Source, TrustedSource,

@@ -31,9 +31,11 @@ use crate::analysis::{
 use crate::graph::{CodePropertyGraph, CpgNodeKind, NodeId, PlaceCapabilityEdgeKind};
 
 use super::{
-    admit_capture, admit_place_event, admit_suspension, match_by_unique_key,
-    refine_with_copy_facts, CaptureFact, FactUnit, JoinRefusal, PlaceEventFact,
-    RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin, SiteRelation, SuspensionFact,
+    admit_call, admit_candidate, admit_capture, admit_local_type, admit_place_event,
+    admit_suspension, candidate_offsets, match_by_unique_key, refine_with_copy_facts,
+    CallCandidateFact, CallResolutionFact, CaptureFact, FactUnit, JoinRefusal, LocalTypeFact,
+    PlaceEventFact, RefinedBorrowReport, RefinedPcg, RustFactError, SiteJoin, SiteRelation,
+    SuspensionFact,
 };
 
 pub use libcpg_rust_fact_wire::events::EventLimits as UseWireLimits;
@@ -127,6 +129,10 @@ pub struct RustUseFacts {
     events: Vec<PlaceEventFact>,
     captures: Vec<CaptureFact>,
     suspensions: Vec<SuspensionFact>,
+    calls: Vec<CallResolutionFact>,
+    call_candidates: Vec<CallCandidateFact>,
+    local_types: Vec<LocalTypeFact>,
+    body_definitions: Vec<[u8; 16]>,
 }
 
 impl RustUseFacts {
@@ -159,6 +165,53 @@ impl RustUseFacts {
     #[must_use]
     pub fn suspensions(&self) -> &[SuspensionFact] {
         &self.suspensions
+    }
+
+    /// How the compiler resolved each call written in the source, ordered
+    /// by body and block.
+    #[must_use]
+    pub fn calls(&self) -> &[CallResolutionFact] {
+        &self.calls
+    }
+
+    /// The candidates of every open call, grouped by call in the order of
+    /// [`Self::calls`].
+    #[must_use]
+    pub fn call_candidates(&self) -> &[CallCandidateFact] {
+        &self.call_candidates
+    }
+
+    /// The candidates of `call`, which must be one of [`Self::calls`].
+    #[must_use]
+    pub fn candidates_of(&self, call: &CallResolutionFact) -> &[CallCandidateFact] {
+        self.call_candidates
+            .get(call.first_candidate..call.first_candidate + call.candidate_count)
+            .unwrap_or(&[])
+    }
+
+    /// The type facts of the variables written in the source, ordered by
+    /// body and the compiler's variable number.
+    #[must_use]
+    pub fn local_types(&self) -> &[LocalTypeFact] {
+        &self.local_types
+    }
+
+    /// The definition path hash of each body, indexed by body.
+    #[must_use]
+    pub fn body_definitions(&self) -> &[[u8; 16]] {
+        &self.body_definitions
+    }
+
+    /// The body `call` reaches, when the compiler resolved it to one
+    /// definition whose body is in this file: a function, a method or a
+    /// closure of the same source text.
+    #[must_use]
+    pub fn callee_body(&self, call: &CallResolutionFact) -> Option<u32> {
+        let resolved = call.resolved?;
+        self.body_definitions
+            .iter()
+            .position(|definition| *definition == resolved)
+            .and_then(|body| u32::try_from(body).ok())
     }
 
     /// The same facts presented as a different compilation, for tests of
@@ -260,6 +313,7 @@ pub fn ingest_published_uses(
         events: event_rows,
         captures: capture_rows,
         suspensions: suspension_rows,
+        resolution: resolution_rows,
         ..
     } = events::decode(checked.wire, core::slice::from_ref(&trusted), limits)
         .map_err(RustFactError::Decode)?;
@@ -298,6 +352,52 @@ pub fn ingest_published_uses(
         suspensions
             .push(admit_suspension(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
     }
+    // Calls and candidates are both ordered by (body, block), so each
+    // call's candidates are the next `candidates` rows.
+    let mut calls = Vec::new();
+    calls
+        .try_reserve_exact(resolution_rows.calls.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    let counts: Vec<usize> = resolution_rows
+        .calls
+        .iter()
+        .map(|row| usize::from(row.candidates))
+        .collect();
+    let offsets = candidate_offsets(&counts, resolution_rows.candidates.len())
+        .ok_or(RustFactError::PlaceUseRow)?;
+    for (row, first_candidate) in resolution_rows.calls.iter().zip(offsets) {
+        calls.push(
+            admit_call(row, source.len(), bodies, first_candidate)
+                .ok_or(RustFactError::PlaceUseRow)?,
+        );
+    }
+    let mut call_candidates = Vec::new();
+    call_candidates
+        .try_reserve_exact(resolution_rows.candidates.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &resolution_rows.candidates {
+        call_candidates
+            .push(admit_candidate(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
+    let mut local_types = Vec::new();
+    local_types
+        .try_reserve_exact(resolution_rows.local_types.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &resolution_rows.local_types {
+        local_types
+            .push(admit_local_type(row, source.len(), bodies).ok_or(RustFactError::PlaceUseRow)?);
+    }
+    let mut body_definitions = Vec::new();
+    body_definitions
+        .try_reserve_exact(bodies)
+        .map_err(|_| RustFactError::Allocation)?;
+    body_definitions.extend(
+        artifact
+            .base
+            .bodies
+            .iter()
+            .map(|body| body.opaque_def_path_hash),
+    );
     Ok(RustUseFacts {
         unit: FactUnit {
             unit_identity: checked.unit_identity,
@@ -312,6 +412,10 @@ pub fn ingest_published_uses(
         events,
         captures,
         suspensions,
+        calls,
+        call_candidates,
+        local_types,
+        body_definitions,
     })
 }
 

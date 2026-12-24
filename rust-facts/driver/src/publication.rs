@@ -1464,6 +1464,9 @@ mod tests {
 
     #[test]
     fn atomic_publication_is_idempotent_and_rejects_content_collisions() {
+        // Locks the same directory more than once: see `own_child_processes`
+        // for why no other test may create a child process meanwhile.
+        let _children = crate::own_child_processes();
         let directory = tempfile::tempdir().unwrap();
         let cancelled = CancellationToken::new();
         // This is a filesystem-boundary test. Wire validity is tested by the
@@ -1523,6 +1526,9 @@ mod tests {
 
     #[test]
     fn post_rename_sync_error_is_unknown_not_incomplete() {
+        // Locks the same directory more than once: see `own_child_processes`
+        // for why no other test may create a child process meanwhile.
+        let _children = crate::own_child_processes();
         let directory = tempfile::tempdir().unwrap();
         let mut bytes = vec![0_u8; RECEIPT_HEADER + 96];
         bytes[112..144].fill(5);
@@ -1563,6 +1569,9 @@ mod tests {
 
     #[test]
     fn output_entry_cap_reserves_room_for_restart_cleanup() {
+        // Locks the same directory more than once: see `own_child_processes`
+        // for why no other test may create a child process meanwhile.
+        let _children = crate::own_child_processes();
         let directory = tempfile::tempdir().unwrap();
         for i in 0..(MAX_OUTPUT_ENTRIES - 2) {
             fs::write(directory.path().join(format!("keep-{i}")), b"").unwrap();
@@ -1573,10 +1582,8 @@ mod tests {
         drop(lock_and_clean(directory.path()).unwrap());
         assert!(!stale.exists());
         fs::write(directory.path().join("limit"), b"").unwrap();
-        assert!(matches!(
-            lock_and_clean(directory.path()),
-            Err(PublicationReason::OutputLimit)
-        ));
+        let over_the_cap = lock_and_clean(directory.path()).map(drop);
+        assert_eq!(over_the_cap, Err(PublicationReason::OutputLimit));
     }
 
     #[test]

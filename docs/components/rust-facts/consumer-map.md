@@ -28,12 +28,12 @@ libcpg item, so the map cannot drift from the code silently.
 | `borrow_check` | site Copy/Move, field Copy | implemented (`rustfacts::borrow_check_with_all_facts`) | a qualified use-after-move finding resting only on such a move disappears |
 | `analyze_effects` | control: unwind action | facts available (`rustfacts::control_summary`) | whether any terminator of a function can unwind in this build, including compiler-inserted assertions |
 | `analyze_exception_flow` | control: unwind action per call | facts available (`rustfacts::join_calls`) | whether a panic in a callee enters cleanup, leaves the caller, or aborts |
-| `resolve_calls` | control: call class | facts available (`rustfacts::join_calls`) | a call is known to be declared or indirect |
-| `devirtualize` | trait resolution | needs a new family | a trait-method call resolves to the implementation the compiler chose |
-| `analyze_missing_authz` | trait resolution | needs a new family | an authorization check behind a trait method stops being unresolved |
+| `resolve_calls` | control: call class; trait resolution | facts available (`rustfacts::join_calls`, `rustfacts::join_call_resolutions`) | a call is known to be declared or indirect, and which definition the compiler resolved it to |
+| `devirtualize` | trait resolution | available (`rustfacts::join_call_resolutions`) | a trait-method call resolves to the implementation the compiler selected; a `dyn` or generic call gets its candidate implementations and whether the list is complete for this build |
+| `analyze_missing_authz` | trait resolution | available (`rustfacts::join_call_resolutions`) | an authorization check behind a trait method stops being unresolved |
 | `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
 | `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
-| `communication_deadlocks` | trait resolution, drop and storage | needs new families | a user method named `lock` is not a lock; a guard ends at its drop point |
+| `communication_deadlocks` | trait resolution, drop and storage | available (`rustfacts::join_call_resolutions`, `rustfacts::join_variable_lifetimes`) | a user method named `lock` is not a lock; a guard ends at its drop point |
 | `may_happen_in_parallel` | coroutine: suspension points | available (`rustfacts::join_suspensions`) | suspension points come from compiler yield terminators, attached to their await nodes |
 | `atomicity_candidates` | coroutine, drop and storage | available (`rustfacts::variables_in_scope_across_suspensions`) | a variable in scope across a suspension point is reported, with whether it needs dropping (a guard) |
 
@@ -67,11 +67,10 @@ remove no finding yet; they do say how each method call takes its receiver
 (`UseJoin::receiver_mode_at`). The same file gives each variable's storage
 and drop points (`join_variable_lifetimes`), before drop elaboration, what
 each closure captures and how (`join_captures`), and where async bodies
-may suspend (`join_suspensions`).
-One group of analyses waits on a family that needs new driver work:
-
-- **Trait resolution** (resolved callee, `Copy`/`Drop` decisions): sharpens
-  call resolution and everything built on it.
+may suspend (`join_suspensions`). It also says which definition each call
+reaches (`join_call_resolutions`) and whether each variable's type is
+`Copy`, `Send` and `Sync` and needs dropping (`join_local_types`);
+`not_send_across_suspensions` combines the last two.
 
 Borrow and region facts (loans and their extents) are a further family;
 their consumer is the conflicting-borrow half of `borrow_check`. The same

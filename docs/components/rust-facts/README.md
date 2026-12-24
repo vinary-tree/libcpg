@@ -545,6 +545,273 @@ part of this query. The exact set of values a coroutine stores across each
 suspension exists in the compiler only after borrow checking, and the
 driver reads the compiler's representation before that phase.
 
+## Which definition a call reaches
+
+Syntax shows the name written at a call. Which code runs is decided by the
+compiler's type checker. In
+
+```rust
+pub trait Shape {
+    fn area(&self) -> u32;
+    fn describe(&self) -> u32 {
+        self.area() + 1
+    }
+}
+
+pub struct Square(pub u32);
+pub struct Circle(pub u32);
+
+impl Shape for Square {
+    fn area(&self) -> u32 {
+        self.0 * self.0
+    }
+}
+
+impl Shape for Circle {
+    fn area(&self) -> u32 {
+        3 * self.0 * self.0
+    }
+    fn describe(&self) -> u32 {
+        self.area() + 2
+    }
+}
+
+fn exact(square: &Square) -> u32 {
+    square.area()
+}
+
+fn open(shape: &dyn Shape) -> u32 {
+    shape.area()
+}
+```
+
+both calls are written `.area()`. The first always runs `Square`'s method.
+The second runs whichever method the value behind the pointer has. A
+syntactic call graph must guess; the compiler knows.
+
+![From the compiler's selection to the answer for a call node](../../diagrams/rust-facts-call-resolution.svg)
+
+### Terms
+
+- **Inherent method**: a method defined in `impl Type { … }`, without a trait.
+- **Trait method**: a method a trait declares. An `impl Trait for Type`
+  block **implements** it. A **provided method** is one the trait gives a
+  body, which an `impl` may keep or replace.
+- **Selection**: the compiler's choice of the one `impl` that makes a type
+  satisfy a trait at a particular place in the code.
+- **`dyn Trait`** (a trait object): a pointer whose target type is known
+  only at run time. A method call through it is a **virtual** call.
+- **Type parameter**: a placeholder such as `T` in `fn f<T: Shape>`. The
+  function is compiled once for every type it is used with (an
+  **instantiation**), so a call on a `T` has one answer per instantiation.
+- **Definition path hash**: the compiler's stable 128-bit identifier of a
+  definition. Two rows that carry the same hash name the same definition.
+- **`Send`**, **`Sync`**, **`Copy`**: marker traits. A `Send` value may be
+  moved to another thread; a `Sync` value may be shared between threads; a
+  `Copy` value is duplicated instead of moved.
+
+### What the driver reports for each call
+
+One row per call terminator whose range is user text, with one of eight
+kinds:
+
+| Kind | When | Example from the fixture | What the row names |
+|---|---|---|---|
+| static | a free function or an inherent method | `double(1)`, `square.side()` | the definition written |
+| trait-impl | a trait method, and the compiler selected one `impl` that defines it | `square.area()` | that `impl`'s method |
+| trait-provided | a trait method, and the selected `impl` keeps the trait's body | `square.describe()` | the trait's method |
+| virtual | a trait method called through `dyn Trait` | `shape.area()` in `open` | no single definition; candidates |
+| generic | a trait method whose receiver is a type parameter or an `impl Trait` value | `shape.area()` in `generic<T: Shape>` | no single definition; candidates |
+| builtin | an intrinsic, or a trait method the compiler implements itself, such as `clone` of a function pointer | (none in the fixture) | nothing |
+| indirect | the callee is a value | `callback(1)` for `callback: fn(u32) -> u32` | nothing |
+| unresolved | the compiler selected nothing in the calling body | (none in the fixture) | nothing |
+
+The first three are **exact**: the row carries the path hash of the one
+definition reached and, when that definition is written in the same file,
+the byte range of its name. Virtual and generic are **open**: the row is
+followed by **candidate** rows, one for each method of an `impl` of the
+trait that is written in the same file.
+
+Three things that are not call syntax are calls to the compiler, and are
+reported the same way:
+
+- an overloaded operator: `Square(1) + Square(2)` is trait-impl, reaching
+  `Add::add` of `impl Add for Square`;
+- an implicit dereference: `*kept` for `kept: Rc<u32>` is trait-impl,
+  reaching `Deref::deref` in the standard library;
+- calling a closure: `add(pointer)` is trait-impl, and the definition
+  reached is the closure expression.
+
+### The answer for a call node
+
+`join_call_resolutions` attaches each row to its node, and
+`ResolutionJoin::targets_at` turns it into one of four answers:
+
+```rust
+use libcpg::rustfacts::{CallTargets, ResolutionJoin, RustUseFacts};
+use libcpg::NodeId;
+
+fn describe(join: &ResolutionJoin, facts: &RustUseFacts, call: NodeId) -> String {
+    match join.targets_at(call, facts) {
+        Some(CallTargets::One(definition)) => format!("always runs node {definition:?}"),
+        Some(CallTargets::Elsewhere) => "always runs one definition outside this file".into(),
+        Some(CallTargets::OneOf { definitions, complete: true }) => {
+            format!("runs one of exactly {} definitions", definitions.len())
+        }
+        Some(CallTargets::OneOf { definitions, complete: false }) => {
+            format!("runs one of {} definitions, or another", definitions.len())
+        }
+        Some(CallTargets::Unknown) => "the compiler names no definition".into(),
+        None => "no compiler fact is attached to this node".into(),
+    }
+}
+```
+
+For the example above:
+
+| Call | Answer |
+|---|---|
+| `square.area()` | `One`: `area` of `impl Shape for Square` |
+| `square.describe()` | `One`: `describe` of `trait Shape` |
+| `circle.describe()` | `One`: `describe` of `impl Shape for Circle` |
+| `shape.area()` in `open` | `OneOf`: both `area` methods, complete |
+| `text.len()` for `text: String` | `Elsewhere`: `String::len` is in the standard library |
+| `callback(1)` | `Unknown` |
+
+**The algorithm**, in the order it runs:
+
+```text
+ANSWER(call node n):
+  r := the row attached to n                      -- none: no answer
+  if r is exact:
+    t := the located node of r's definition       -- see "Locating" below
+    return One(t) if t exists, else Elsewhere
+  if r is open:
+    L := the located nodes of r's candidates
+    return OneOf(L, complete = r is flagged complete and |L| = r's candidate count)
+  return Unknown
+```
+
+**Attaching a row.** A row is attached to the one call or operator node
+whose byte range equals the row's range. The compiler gives a
+parenthesised operand the range of its parentheses, and the graph gives
+the operator node the range of their content, so enclosing parentheses are
+removed first: `(Square(1) + Square(2))` attaches to the node
+`Square(1) + Square(2)`. A range shared by two such nodes attaches to
+neither.
+
+**Locating a definition.** A row carries the range of the definition's
+name, such as the `area` in `fn area`. That name lies inside the function's
+node and inside every item that encloses it. The located node is the
+function or closure node with the smallest range that contains the name;
+if two of the smallest size contain it, none is located.
+
+**When a candidate list is complete.** Let $`v`$ be the number of implementations of
+the trait the compiler can see in this compilation (in this file and in
+every library it links), $`e`$ the number of candidate rows
+emitted, $`c`$ the candidate count in the call row and
+$`\ell`$ the number of candidates the join located. The
+driver sets the complete flag when
+
+```math
+v = e \quad\wedge\quad \text{no limit was reached},
+```
+
+and the join reports the list as complete when the flag is set and
+
+```math
+\ell = c .
+```
+
+So `complete: true` means: in this build, the call runs one of the listed
+nodes and nothing else. For `value.clone()` on a `T: Clone` the flag is
+not set, because `Clone` has implementations outside the file; the answer
+is an empty, incomplete list.
+
+Two properties of "complete" matter to a caller:
+
+- It is a statement about **one compilation**. A crate that depends on
+  this one can add an `impl`, and then the call can reach it.
+- A generic call lists every implementation in the file, not only the ones
+  the function is instantiated with. It is an upper bound for each
+  instantiation.
+
+### The call graph of one file
+
+`RustUseFacts::callee_body` gives, for an exact call, the index of the
+body it reaches when that body was compiled from the same file. That is a
+call graph whose edges are the compiler's:
+
+```rust
+use libcpg::rustfacts::RustUseFacts;
+
+/// (calling body, called body) for every call resolved inside the file.
+fn exact_edges(facts: &RustUseFacts) -> Vec<(u32, u32)> {
+    facts
+        .calls()
+        .iter()
+        .filter_map(|call| Some((call.body, facts.callee_body(call)?)))
+        .collect()
+}
+```
+
+### Type facts of a variable
+
+For each variable written in the source, the driver asks the compiler
+four questions about its type and publishes the answers in one row:
+
+| Property | Meaning | `count: u32` | `text: String` | `shared: Rc<u32>` | `cell: Cell<u32>` |
+|---|---|---|---|---|---|
+| `copy` | duplicated on use instead of moved | holds | does not | does not | does not |
+| `send` | may be moved to another thread | holds | holds | does not | holds |
+| `sync` | may be shared between threads | holds | holds | does not | does not |
+| `needs_drop` | a value runs code when it goes out of scope | does not | holds | holds | does not |
+
+Each answer is `Holds`, `DoesNotHold` or `Undecided`. For a type parameter
+`T`, `DoesNotHold` means "not guaranteed by the bounds on `T`". The answer
+is `Undecided` when the type contains an `impl Trait` value or the state
+of an async body: deciding those needs a later compiler phase than the
+one the driver reads. `join_local_types` attaches each row to the node of
+the variable's name where it is bound, including the `self` of a method.
+
+### A value that is not `Send`, kept across an await
+
+A future that keeps a value across an `.await` stores it inside itself. If
+the value is not `Send`, neither is the future, and it cannot be handed to
+a multi-threaded executor. `not_send_across_suspensions` combines the
+[in-scope rule](#which-variables-are-in-scope-across-a-suspension) with
+the type facts:
+
+```rust
+pub async fn holds_shared(shared: Rc<u32>) -> u32 {
+    let kept = Rc::clone(&shared);
+    let value = leaf().await;
+    value + *kept
+}
+```
+
+The result for the one await is `shared` and `kept`. `value` is not
+listed: it is initialised after the await. A variable is listed when it is
+in scope across the suspension and the answer to `send`, in the body that
+suspends, is `DoesNotHold`. An `Undecided` answer is never reported.
+
+The list inherits the bound of the in-scope rule: a variable whose value
+was moved out before the await is still listed.
+
+### What this family does not carry
+
+- **Implementations outside the file.** A candidate is listed only when
+  its text is in the compiled file. Others make the list incomplete.
+- **Which instantiation.** A generic call is not resolved per caller.
+- **Specialisation.** The unstable feature that lets one `impl` override
+  another is not modelled; the selected `impl` is reported as is.
+- **Coercions and adjustments.** The automatic borrows and dereferences
+  the compiler inserts around a receiver are not reported as rows; the
+  receiver's borrow mode is in the [place-use rows](#how-a-method-call-takes-its-receiver).
+- **`Send` of a future.** Asking it would run the borrow checker, which
+  consumes the representation the driver reads. It belongs to the
+  borrow-region family.
+
 ## Holding facts for many files
 
 A caller that analyses many files keeps one `FactStore`. It has two indexes,
@@ -671,6 +938,9 @@ written statement of the invariant.
 | [`RustFactsEventWire.v`](../../../formal/rocq/RustFactsEventWire.v) | E0–E7: the event, capture and suspension row layouts and acceptance rules | `rust-facts/wire/tests/events.rs` |
 | [`RustFactsLifetimes.v`](../../../formal/rocq/RustFactsLifetimes.v) | L0–L3: event admission, each event in exactly one list, a lifetime holds exactly the events of its binding, other text matches nothing | `src/rustfacts/lifetimes_tests.rs` |
 | [`RustFactsClosures.v`](../../../formal/rocq/RustFactsClosures.v) | C0–C5: capture and suspension admission, a capture is attached or compiler-only, the in-scope rule, the listed variables are exactly those in scope, other text matches nothing | `src/rustfacts/closures_tests.rs` |
+| [`RustFactsResolutionWire.v`](../../../formal/rocq/RustFactsResolutionWire.v) | V0–V7: the call, candidate and variable-type row layouts and acceptance rules; candidates numbered without gaps; one ledger per body | `rust-facts/wire/tests/resolution.rs` |
+| [`RustFactsResolution.v`](../../../formal/rocq/RustFactsResolution.v) | D0–D5: the driver's classification of a call from the compiler's selection, the completeness flag, undecided types, every emitted row obeys the rules of its kind | `rust-facts/driver/tests/resolution.rs` |
+| [`RustFactsCallJoin.v`](../../../formal/rocq/RustFactsCallJoin.v) | G0–G5: each call gets exactly its own candidates, an exact call is one definition or elsewhere, a list is complete only when flagged and fully located, the located definition is the smallest containing one, only a definite answer is reported as not `Send` | `src/rustfacts/resolution_tests.rs` |
 | [`RustFactsChildScan.v`](../../../formal/rocq/RustFactsChildScan.v) | Q0–Q2: the supervisor's child-process list comes only from a stable scan, within a bound | `rust-facts/driver/src/publication.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
@@ -712,7 +982,7 @@ Build output goes to `target/verification/rust-facts` (override with
 |---|---|
 | Wire and receipt formats | [`rust-facts/wire`](../../../rust-facts/wire/README.md) |
 | Compiler driver | [`rust-facts/driver`](../../../rust-facts/driver/README.md) |
-| libcpg side (ingest, join, refine, control) | `src/rustfacts/` |
+| libcpg side (ingest, join, refine, control, call resolution) | `src/rustfacts/` |
 | Formal models | `formal/rocq/RustFacts*.v` |
 | Real driver output used in tests | `tests/fixtures/rust-facts/` |
 | Which analyses benefit | [consumer map](consumer-map.md) |

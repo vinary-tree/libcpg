@@ -7,6 +7,7 @@
 //! or excluded.
 
 use libcpg_rust_fact_wire::events::{Capture, PlaceEvent, Suspension};
+use libcpg_rust_fact_wire::resolution::ResolutionRows;
 use libcpg_rust_fact_wire::uses::{
     ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW, ACCESS_TWO_PHASE_MUT_BORROW,
     MAX_PATH, PATH_CONSTANT_INDEX, PATH_DEREF, PATH_DOWNCAST_BASE, PATH_DOWNCAST_LIMIT,
@@ -137,6 +138,9 @@ pub struct UseRows {
     pub captures: Vec<Capture>,
     /// One capture ledger per scanned body.
     pub capture_ledgers: Vec<UseLedger>,
+    /// Call resolutions, their candidates and variable type facts, with
+    /// one ledger per scanned body (`resolution.rs`).
+    pub resolution: ResolutionRows,
 }
 
 /// What the scanner observed about one variable a closure or async body

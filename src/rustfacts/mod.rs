@@ -38,6 +38,7 @@ mod control;
 mod join;
 mod lifetimes;
 mod refine;
+mod resolution;
 mod store;
 mod uses;
 
@@ -62,6 +63,13 @@ pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
     AppliedCopyFact, RefinedBorrowReport, RefinedPcg,
 };
+pub use resolution::{
+    admit_call, admit_candidate, admit_local_type, call_targets, candidate_offsets,
+    enclosing_definition, join_call_resolutions, join_local_types, not_send_across_suspensions,
+    withholds_send, without_parentheses, CallCandidateFact, CallKind, CallResolutionFact,
+    CallTargets, LocalTypeFact, LocalTypeJoin, NotSendAcrossSuspension, ResolutionJoin,
+    ResolvedCall, TypeProperty,
+};
 pub use store::{FactStore, UnitIndex, UnitTagged};
 pub use uses::{
     admit_place_use, borrow_check_with_all_facts, disjoint_field_refutes, field_path_segments,
@@ -81,6 +89,8 @@ mod join_tests;
 mod lifetimes_tests;
 #[cfg(test)]
 mod refine_tests;
+#[cfg(test)]
+mod resolution_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

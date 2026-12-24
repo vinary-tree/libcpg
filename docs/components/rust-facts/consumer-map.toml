@@ -41,20 +41,20 @@ api = "resolve_calls"
 facts = "control terminators: call class"
 status = "available"
 entry = "rustfacts::join_calls"
-change = "a syntactic call is known to be a declared-function call or an indirect call; the callee's identity needs the trait-resolution family"
+change = "a syntactic call is known to be a declared-function call or an indirect call; rustfacts::join_call_resolutions adds the definition the compiler resolved it to"
 
 [[consumer]]
 api = "devirtualize"
 facts = "trait resolution: resolved callee per call"
-status = "needs-family"
-entry = ""
-change = "a trait-method call resolves to one implementation when the compiler resolved it"
+status = "available"
+entry = "rustfacts::join_call_resolutions"
+change = "a trait-method call resolves to the one implementation the compiler selected; a dyn or generic call gets its candidate implementations and whether the list is complete for this build"
 
 [[consumer]]
 api = "analyze_missing_authz"
 facts = "trait resolution: resolved callee per call"
-status = "needs-family"
-entry = ""
+status = "available"
+entry = "rustfacts::join_call_resolutions"
 change = "an authorization check reached through a trait method stops being an unresolved call"
 
 [[consumer]]
@@ -74,8 +74,8 @@ change = "end-of-life transitions come from compiler drop points instead of lexi
 [[consumer]]
 api = "communication_deadlocks"
 facts = "trait resolution plus drop and storage"
-status = "needs-family"
-entry = ""
+status = "available"
+entry = "rustfacts::join_call_resolutions"
 change = "a user method merely named `lock` no longer forms a lock-order edge; guard lifetime ends at the compiler's drop point"
 
 [[consumer]]

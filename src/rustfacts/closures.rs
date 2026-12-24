@@ -196,7 +196,7 @@ impl CaptureJoin {
 /// Maps each distinct range in `ranges` to the one node of `nodes` that has
 /// exactly that range. Ranges with no node or several are absent. The
 /// result is ordered by range.
-fn nodes_by_unique_range(
+pub(super) fn nodes_by_unique_range(
     mut ranges: Vec<(usize, usize)>,
     nodes: &[(NodeId, (usize, usize))],
 ) -> Vec<((usize, usize), NodeId)> {
@@ -212,7 +212,7 @@ fn nodes_by_unique_range(
 }
 
 /// The nodes accepted by `wanted`, each with its byte range.
-fn nodes_with_ranges(
+pub(super) fn nodes_with_ranges(
     cpg: &CodePropertyGraph,
     wanted: impl Fn(&CpgNodeKind) -> bool,
 ) -> Vec<(NodeId, (usize, usize))> {
@@ -229,7 +229,7 @@ fn nodes_with_ranges(
 
 /// The source text the facts must describe, or the reason they cannot be
 /// joined to `cpg`.
-fn checked_source<'graph>(
+pub(super) fn checked_source<'graph>(
     cpg: &'graph CodePropertyGraph,
     unit: &FactUnit,
 ) -> Result<&'graph [u8], JoinRefusal> {

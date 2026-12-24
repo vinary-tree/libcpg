@@ -8,6 +8,7 @@ use super::place_use::{
     CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess, UseRows,
     classify_capture, classify_place_event, classify_place_use, count_candidate, wire_path,
 };
+use super::resolution::{record_call, record_local_types};
 use super::{
     DriverError, FirstSiteObservations, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256,
     PINNED_RUSTC_SHA256, PINNED_SYSROOT, PINNED_VERSION, PreparedCompilation, SOURCE_CAP,
@@ -228,10 +229,15 @@ pub(crate) fn scan(
             rows.capture_ledgers
                 .try_reserve(1)
                 .map_err(|_| DriverError::ResourceLimit)?;
+            rows.resolution
+                .ledgers
+                .try_reserve(1)
+                .map_err(|_| DriverError::ResourceLimit)?;
             for ledgers in [
                 &mut rows.ledgers,
                 &mut rows.event_ledgers,
                 &mut rows.capture_ledgers,
+                &mut rows.resolution.ledgers,
             ] {
                 ledgers.push(UseLedger {
                     body: body_id,
@@ -377,6 +383,19 @@ pub(crate) fn scan(
                 )?;
             }
             if let (Some(rows), Some(terminator)) = (&mut uses, &block.terminator)
+                && let rustc_middle::mir::TerminatorKind::Call { .. } = &terminator.kind
+            {
+                total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                record_call(
+                    tcx,
+                    snapshot,
+                    owner,
+                    rows,
+                    terminator,
+                    (body_id, basic_block),
+                )?;
+            }
+            if let (Some(rows), Some(terminator)) = (&mut uses, &block.terminator)
                 && let rustc_middle::mir::TerminatorKind::Drop { place, .. } = &terminator.kind
             {
                 total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
@@ -395,6 +414,12 @@ pub(crate) fn scan(
                     (body_id, basic_block, block.statements.len()),
                 )?;
             }
+        }
+        if let Some(rows) = &mut uses {
+            record_local_types(tcx, snapshot, owner, &mir, rows, body_id, || {
+                total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                Ok(())
+            })?;
         }
         if let Some(rows) = &mut control {
             rows.scan_body(tcx, snapshot, body_id, &mir)?;
@@ -914,6 +939,7 @@ fn encode_place_uses(
             suspensions: rows.suspensions,
             captures: rows.captures,
             capture_ledgers: rows.capture_ledgers,
+            resolution: rows.resolution,
         },
         &[trusted],
         &EventLimits::local_test(),

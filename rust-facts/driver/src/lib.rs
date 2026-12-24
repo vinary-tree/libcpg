@@ -5,14 +5,17 @@
 
 extern crate rustc_ast;
 extern crate rustc_driver;
+extern crate rustc_infer;
 extern crate rustc_interface;
 extern crate rustc_lexer;
 extern crate rustc_middle;
 extern crate rustc_span;
+extern crate rustc_trait_selection;
 
 mod control;
 mod place_use;
 mod publication;
+mod resolution;
 mod structural;
 pub use place_use::{
     CapturePredicate, PathStep, PlaceEventPredicate, PlaceUsePredicate, UseAccess,
@@ -23,6 +26,11 @@ pub use publication::{
     PublishedArtifact, may_publish, supervise_control_publication, supervise_publication,
     supervise_use_publication, verify_control_published, verify_published, verify_use_published,
     worker_main, worker_main_control, worker_main_use,
+};
+pub use resolution::{
+    Answer, CANDIDATE_CAP, CallObservation, CallPredicate, Callee, IMPL_SCAN_CAP,
+    LocalTypePredicate, Selection, call_row, candidates_complete, classify_call,
+    classify_local_type,
 };
 pub use structural::{
     BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,
@@ -721,6 +729,15 @@ fn loaded_dso_matches(file_name: &str, expected: &str) -> Result<bool, DriverErr
 /// `rustc -vV` probe of [`check_compiler_identity`], and either side then
 /// fails depending on timing. Holding the lock restores the production
 /// precondition: one owner of the process's children at a time.
+///
+/// A test that locks one output directory more than once must hold it
+/// too. The directory lock is an advisory `flock`, which belongs to the
+/// open file, not to the descriptor. A child created by another thread
+/// inherits a copy of every open file and keeps it until its `exec`
+/// (the descriptors are close-on-exec). If that happens while a test
+/// holds a directory lock, the lock outlives the test's own descriptor
+/// for that moment, and the test's next attempt to lock the directory is
+/// refused as busy.
 ///
 /// A panicking test poisons the lock; the guarded state is the unit type,
 /// so the poison carries no information and is discarded.

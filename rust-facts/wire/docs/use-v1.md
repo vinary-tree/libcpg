@@ -233,3 +233,96 @@ it is the yield expression.
 
 Formal model: `formal/rocq/RustFactsEventWire.v` (E0 to E7); property tests
 in `tests/events.rs`.
+
+## Call resolution and variable type frames
+
+The same file says which definition each call reaches and what marker
+traits each variable's type has. Four more frame kinds follow the capture
+and suspension frames, in ascending tag order. All integers are
+little-endian.
+
+| Tag | Frame | Size | Key |
+|---|---|---|---|
+| `0x8008` | call resolution | 80 bytes | `(body, basic block)` |
+| `0x8009` | call candidate | 48 bytes | `(body, basic block, index)` |
+| `0x800A` | resolution ledger | as the other ledgers | body |
+| `0x800B` | variable type | 32 bytes | `(body, local)` |
+
+A **definition path hash** is the compiler's stable 128-bit identifier of
+a function, method or closure. Sixteen zero bytes mean "no definition".
+
+### Call resolution row (80 bytes)
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body: the caller |
+| 4 | 4 | basic block | the block the call ends |
+| 8 | 4 | source ID | 0, the one source file |
+| 12 | 1 | kind | 1 to 8, see below |
+| 13 | 1 | flags | bit 0 trait method, bit 1 target in source, bit 2 candidates complete; other bits zero |
+| 14 | 2 | candidates | number of candidate rows that follow for this call |
+| 16 | 16 | declared | path hash of the definition named at the call |
+| 32 | 16 | resolved | path hash of the one definition reached |
+| 48 | 8 | call start | `start < end <= source length` |
+| 56 | 8 | call end | |
+| 64 | 8 | target start | range of the reached definition's name; both zero unless bit 1 is set |
+| 72 | 8 | target end | |
+
+| Kind | Name | declared | trait-method flag | resolved |
+|---|---|---|---|---|
+| 1 | static | set | clear | equal to declared |
+| 2 | trait-impl | set | set | set, different from declared |
+| 3 | trait-provided | set | set | equal to declared |
+| 4 | virtual | set | set | zero |
+| 5 | generic | set | set | zero |
+| 6 | builtin | set | either | zero |
+| 7 | indirect | zero | clear | zero |
+| 8 | unresolved | set | either | zero |
+
+Kinds 1 to 3 are **exact**; kinds 4 and 5 are **open**. Only an open call
+may have candidates or the complete flag. Only an exact call may have a
+target range.
+
+### Call candidate row (48 bytes)
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | the caller, as in the call row |
+| 4 | 4 | basic block | as in the call row |
+| 8 | 4 | index | 0, 1, 2, … within one call |
+| 12 | 4 | source ID | 0 |
+| 16 | 16 | definition | path hash of the candidate; not zero |
+| 32 | 8 | target start | range of the candidate's name, inside the source |
+| 40 | 8 | target end | |
+
+### Variable type row (32 bytes)
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | body | a declared body |
+| 4 | 4 | local | the compiler's number for the variable |
+| 8 | 4 | source ID | 0 |
+| 12 | 1 | copy | 1 holds, 2 does not hold, 3 undecided |
+| 13 | 1 | send | as above |
+| 14 | 1 | sync | as above |
+| 15 | 1 | needs drop | as above |
+| 16 | 8 | declaration start | range of the variable's name where it is bound |
+| 24 | 8 | declaration end | |
+
+A row that says `copy` holds and `needs drop` holds is refused: a `Copy`
+type cannot implement `Drop`.
+
+### Rules across rows
+
+1. Call keys are unique, and so are variable keys.
+2. The candidates of a call are numbered from 0 without gaps, and their
+   number equals the call's candidate count.
+3. A candidate whose key names no call, or a call that is not open, is
+   refused.
+4. Each body has exactly one resolution ledger. Its candidate count is the
+   number of call terminators and user variables the driver saw in that
+   body, and equals emitted plus excluded; its emitted count equals the
+   number of call rows plus variable type rows of the body.
+
+Formal model: `formal/rocq/RustFactsResolutionWire.v` (V0 to V7); property
+tests in `tests/resolution.rs`.

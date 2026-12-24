@@ -152,6 +152,35 @@ suspension (C3); the variables listed for a suspension are exactly the
 matched variables with an event in the suspending body that satisfy that
 rule (C4); and captures for other text are attached to nothing (C5).
 
+[`RustFactsResolutionWire.v`](rocq/RustFactsResolutionWire.v) models the
+call-resolution frames of the place-use file. Decoding returns exactly the
+encoded rows (V0). A call row is accepted exactly when its kind, flags,
+hashes and ranges agree (V1): an exact call names one definition and has
+no candidates (V2), and an open call names none (V3). The candidates of a
+call are numbered from zero without gaps and match its count (V4), and a
+candidate without an open call is refused (V5). A type that is `Copy`
+never needs dropping (V6). One ledger per body counts calls and variables
+together (V7).
+
+[`RustFactsResolution.v`](rocq/RustFactsResolution.v) models the driver's
+classification. A call is excluded exactly when its span is not admitted
+(D0). An exact kind needs a function item, or one selected `impl` (D1),
+and the selection matters only for a trait method (D2). Candidates are
+flagged complete only when every visible definition was emitted and no
+limit was reached (D3). A type that cannot be decided at this compiler
+phase is reported as undecided (D4). Every emitted call row obeys the wire
+rules of its kind (D5).
+
+[`RustFactsCallJoin.v`](rocq/RustFactsCallJoin.v) models the libcpg side.
+When the candidate counts add up, each call gets exactly its own
+candidates (G0). An exact call is answered with its one located definition
+or with "elsewhere" (G1). A candidate list is called complete only when
+the compiler flagged it and every candidate was located (G2). The answer
+is "unknown" exactly for the kinds that name no definition (G3). The
+located definition contains the name and every other containing definition
+is strictly larger (G4). A variable is reported as not `Send` only on a
+definite answer (G5).
+
 [`RustFactsChildScan.v`](rocq/RustFactsChildScan.v) models how the driver's
 supervisor lists the child processes of its own process. One pass over the
 per-thread child lists is stable, or observes that a thread exited during

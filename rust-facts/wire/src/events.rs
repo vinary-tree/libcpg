@@ -28,6 +28,7 @@
 //! `formal/rocq/RustFactsEventWire.v` (invariants E0 to E7); the byte layout
 //! is documented in `docs/use-v1.md`.
 
+use crate::resolution::{self, ResolutionRows};
 use crate::uses::{
     self, UseArtifact, UseLedger, UseLimits, check_closed_counts, pack_ledger, reserve, u32_at,
     u64_at, unpack_ledger,
@@ -180,6 +181,9 @@ pub struct EventArtifact {
     pub captures: Vec<Capture>,
     /// One capture ledger per body. Decoding returns them ordered by body.
     pub capture_ledgers: Vec<UseLedger>,
+    /// Call resolutions, call candidates and variable type facts, with
+    /// their per-body ledgers ([`crate::resolution`]).
+    pub resolution: ResolutionRows,
 }
 
 /// Admission bounds for a file with place events.
@@ -191,6 +195,9 @@ pub struct EventLimits {
     pub events: usize,
     /// Most capture rows accepted.
     pub captures: usize,
+    /// Most rows accepted of each resolution kind: calls, candidates and
+    /// variable types.
+    pub resolutions: usize,
 }
 
 impl EventLimits {
@@ -199,11 +206,12 @@ impl EventLimits {
     #[must_use]
     pub const fn local_test() -> Self {
         let mut uses = UseLimits::local_test();
-        uses.base.extensions = 16_384 + 16_384 + 16_384 + 4_096 + 12_288;
+        uses.base.extensions = 16_384 + 16_384 + 16_384 + 4_096 + 12_288 + 3 * 8_192 + 4_096;
         Self {
             uses,
             events: 16_384,
             captures: 4_096,
+            resolutions: 8_192,
         }
     }
 }
@@ -420,8 +428,24 @@ pub fn encode(
     if artifact.suspensions.len() > limits.events {
         return Err(Error::Limit("suspensions"));
     }
+    let resolved = &artifact.resolution;
+    if resolved
+        .calls
+        .len()
+        .max(resolved.candidates.len())
+        .max(resolved.local_types.len())
+        > limits.resolutions
+    {
+        return Err(Error::Limit("resolutions"));
+    }
     let base = &artifact.uses.base;
-    if artifact.ledgers.len().max(artifact.capture_ledgers.len()) > limits.uses.base.bodies {
+    if artifact
+        .ledgers
+        .len()
+        .max(artifact.capture_ledgers.len())
+        .max(resolved.ledgers.len())
+        > limits.uses.base.bodies
+    {
         return Err(Error::Limit("bodies"));
     }
     if base.sources.len() != 1 {
@@ -486,12 +510,15 @@ pub fn encode(
         }
         capture_ledgers.sort_unstable_by_key(|ledger| ledger.body);
         check_captures_closed(&captures, &capture_ledgers, bodies)?;
+        let resolution_frames =
+            resolution::frames(resolved, body_map, source.id, bodies, source.byte_length)?;
         let mut frames = reserve(
             events.len()
                 + ledgers.len()
                 + captures.len()
                 + capture_ledgers.len()
-                + suspensions.len(),
+                + suspensions.len()
+                + resolution_frames.len(),
         )?;
         for event in &events {
             frames.push(Extension {
@@ -523,6 +550,7 @@ pub fn encode(
                 payload: pack_suspension(suspension)?,
             });
         }
+        frames.extend(resolution_frames);
         Ok(frames)
     })
 }
@@ -533,7 +561,8 @@ pub fn encode(
 /// of [`crate::uses::decode`], every event row is valid, no two events
 /// share a key, every capture row is valid, no two captures share a key,
 /// and every body has one closing event ledger and one closing capture
-/// ledger.
+/// ledger. The resolution rows are accepted by the rules of
+/// [`crate::resolution`].
 pub fn decode(
     bytes: &[u8],
     trusted_sources: &[TrustedSource],
@@ -544,6 +573,7 @@ pub fn decode(
     let mut captures = Vec::new();
     let mut capture_ledgers = Vec::new();
     let mut suspensions = Vec::new();
+    let mut resolved = ResolutionRows::default();
     let uses = uses::decode_with(bytes, trusted_sources, &limits.uses, |extension| {
         match extension.tag {
             PLACE_EVENT_TAG => {
@@ -591,7 +621,16 @@ pub fn decode(
                     .map_err(|_| Error::Limit("allocation"))?;
                 capture_ledgers.push(unpack_ledger(&extension.payload)?);
             }
-            _ => return Err(Error::UnsupportedSchema),
+            _ => {
+                if !resolution::accept(
+                    &mut resolved,
+                    extension,
+                    limits.resolutions,
+                    limits.uses.base.bodies,
+                )? {
+                    return Err(Error::UnsupportedSchema);
+                }
+            }
         }
         Ok(())
     })?;
@@ -613,6 +652,7 @@ pub fn decode(
     captures.sort_unstable_by_key(Capture::key);
     capture_ledgers.sort_unstable_by_key(|ledger| ledger.body);
     check_captures_closed(&captures, &capture_ledgers, bodies)?;
+    resolution::finish(&mut resolved, bodies, source_bytes)?;
     Ok(EventArtifact {
         uses,
         events,
@@ -620,5 +660,6 @@ pub fn decode(
         suspensions,
         captures,
         capture_ledgers,
+        resolution: resolved,
     })
 }
