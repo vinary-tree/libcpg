@@ -323,16 +323,15 @@ pub(super) fn body_declares_only_variables(
             | CpgNodeKind::Trait { .. }
             | CpgNodeKind::Impl { .. }
             | CpgNodeKind::Class { .. }
+            // The Rust frontend makes this node for a type alias item
+            // only, whatever visibility it is written with.
+            | CpgNodeKind::TypeAnnotation { .. }
             | CpgNodeKind::Module { .. }
             | CpgNodeKind::Attribute { .. }
             | CpgNodeKind::Error { .. } => false,
             // `let x`, as opposed to `const X` and `static X`, which the
             // frontend also records as variables.
             CpgNodeKind::Variable { .. } => leading_name(text_of(cpg, source, node)) == "let",
-            // A type alias item starts with the word `type`.
-            CpgNodeKind::TypeAnnotation { .. } => {
-                leading_name(text_of(cpg, source, node)) != "type"
-            }
             CpgNodeKind::Unknown { kind } => {
                 !(kind.ends_with("_item")
                     || kind.ends_with("_declaration")
@@ -352,7 +351,8 @@ pub(super) fn body_declares_only_variables(
 /// named type. The file must then hold no parse error, no module, no
 /// type, alias or generic parameter of that name, no import or `extern
 /// crate` that mentions the name or is a glob, and no macro call outside
-/// a function body, which could declare one unseen.
+/// a function body or in a function that encloses the parameter, which
+/// could declare one unseen.
 pub(super) fn is_plain_scalar_parameter(
     cpg: &CodePropertyGraph,
     source: &str,
@@ -373,6 +373,7 @@ pub(super) fn is_plain_scalar_parameter(
     let Some(scalar) = written.filter(|written| SCALAR_TYPES.contains(written)) else {
         return false;
     };
+    let enclosing = cpg.ast_ancestors(parameter);
     cpg.nodes().all(|found| {
         let text = || text_of(cpg, source, found.id);
         match &found.kind {
@@ -381,9 +382,8 @@ pub(super) fn is_plain_scalar_parameter(
             | CpgNodeKind::Enum { name }
             | CpgNodeKind::Trait { name }
             | CpgNodeKind::Class { name, .. } => plain_name(name) != scalar,
-            CpgNodeKind::TypeAnnotation { type_info } => {
-                !(leading_name(text()) == "type" && plain_name(&type_info.name) == scalar)
-            }
+            // A type alias item, whatever visibility it is written with.
+            CpgNodeKind::TypeAnnotation { type_info } => plain_name(&type_info.name) != scalar,
             CpgNodeKind::Import { .. } => {
                 !names_word(text(), scalar)
                     && !cpg.ast_descendants(found.id).into_iter().any(|inner| {
@@ -392,10 +392,21 @@ pub(super) fn is_plain_scalar_parameter(
                         })
                     })
             }
-            CpgNodeKind::Macro { .. } => cpg.ast_ancestors(found.id).into_iter().any(|ancestor| {
-                cpg.node(ancestor)
-                    .is_some_and(|outer| matches!(outer.kind, CpgNodeKind::Function { .. }))
-            }),
+            // A macro call may declare anything in the scope it is
+            // written in. It is harmless only inside a function that
+            // does not enclose the parameter: what it declares there is
+            // not in scope here.
+            CpgNodeKind::Macro { .. } => {
+                let mut functions = cpg.ast_ancestors(found.id).into_iter().filter(|&ancestor| {
+                    cpg.node(ancestor)
+                        .is_some_and(|outer| matches!(outer.kind, CpgNodeKind::Function { .. }))
+                });
+                let mut inside_a_function = false;
+                functions.all(|function| {
+                    inside_a_function = true;
+                    !enclosing.contains(&function)
+                }) && inside_a_function
+            }
             CpgNodeKind::Unknown { kind } => match &**kind {
                 "type_parameter" | "const_parameter" | "constrained_type_parameter"
                 | "optional_type_parameter" => leading_name(text()) != scalar,

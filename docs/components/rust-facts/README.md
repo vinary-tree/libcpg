@@ -868,7 +868,7 @@ parameter when all of these hold:
 | the compiler declares exactly one variable called `user` within the enclosing function's text, closures included (`r#user` counts as `user`) | a shadowing pattern, `if let`, match arm or closure parameter |
 | that variable's name is the first thing in the parameter | a `mut` parameter, which can be reassigned or mutably borrowed, and a destructuring pattern |
 | the compiler says its type is `Copy` | `&mut T`, through which the value can change |
-| the parsed parameter is `name: T` with `T` a primitive scalar (`u32`, `bool`, …), and the parsed file has no type, alias or generic parameter of that name, no import that mentions it, no glob import, no macro call outside a function body and no parse error | a reference, a raw pointer, `mut`, or a type alias, generic parameter, import or macro that hides one |
+| the parsed parameter is `name: T` with `T` a primitive scalar (`u32`, `bool`, …), and the parsed file has no type, alias or generic parameter of that name, no import that mentions it, no glob import, no macro call outside a function body or in a function enclosing the parameter, and no parse error | a reference, a raw pointer, `mut`, or a type alias, generic parameter, import or macro that hides one |
 | the parsed body of the function holds only `let` variables: no import, item, `const`, `static`, nested function or macro call | `const user`, `use X as user`, or a macro that expands to one, each of which binds a name without being a variable |
 
 Write `$`\sigma(g)`$` for the shape of guard `$`g`$`. A site **runs

@@ -426,6 +426,7 @@ mod with_parser {
         for body in [
             "user == 0",
             "let a = !(user != 1); a",
+            "let a: u32 = user; let b = a as u64; b == 0",
             "let note = \"const use fn\"; // static user\n let b = 'c'; /* use x; */ let c = '\\\\'; user == 0",
             "let text = r#\"macro!(\"#; { let inner = user; inner == 0 }",
         ] {
@@ -441,12 +442,27 @@ mod with_parser {
             "vec![1].len() == 0",
             "vec /* gap */ ! /* gap */ [1].len() == 0",
             "type Alias = u32; user == 0",
+            "pub type Alias = u32; user == 0",
             "struct Inner; user == 0",
             "let quote = '\\\\'; const user: u32 = 9; user == 0",
             "let quote = b'\\''; use other::GUEST as user; user == 0",
         ] {
             assert!(!declares_only_variables(body), "{body}");
         }
+    }
+
+    #[test]
+    fn a_macro_call_in_a_function_that_encloses_the_parameter_refuses_it() {
+        use super::super::authz::is_plain_scalar_parameter;
+        use crate::graph::CpgNodeKind;
+        let source = "pub fn outer() {\n    declare_scalar!();\n    fn check(user: u32) {}\n}\n";
+        let cpg = graph(source);
+        let parameter = cpg
+            .nodes()
+            .find(|node| matches!(node.kind, CpgNodeKind::Parameter { .. }))
+            .expect("the nested function's parameter")
+            .id;
+        assert!(!is_plain_scalar_parameter(&cpg, source, parameter));
     }
 
     #[test]
@@ -460,7 +476,7 @@ mod with_parser {
         for source in [
             "pub fn check(user: u32) -> u32 { user as u32 }\n// type u32 = Handle;\nconst NOTE: &str = \"struct u32;\";\nuse std::fmt::Debug;\npub struct Rows { rows: Vec<u32> }\n",
             "pub fn check(flag: bool) {}\n",
-            "pub fn check(user: u32) { let text = vec![1]; }\n",
+            "pub fn check(user: u32) {}\npub fn other() { let text = vec![1]; }\n",
         ] {
             assert!(is_plain(source), "{source}");
         }
@@ -473,6 +489,9 @@ mod with_parser {
             "pub fn check(user: Wrapper<u32>) {}\n",
             "pub fn check(user: u32) {}\ntype u32 = &'static Cell<i32>;\n",
             "pub fn check(user: u32) {}\ntype /* gap */ u32 = Handle;\n",
+            "pub fn check(user: u32) {}\npub type u32 = Handle;\n",
+            "pub fn check(user: u32) {}\npub(crate) type u32 = Handle;\n",
+            "pub fn check(user: u32) { declare!(); }\n",
             "pub fn check(user: u32) {}\nstruct u32;\n",
             "pub fn check(user: u32) {}\nenum u32 { A }\n",
             "pub fn check(user: u32) {}\nunion u32 { a: u8 }\n",
