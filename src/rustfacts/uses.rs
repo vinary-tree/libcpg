@@ -9,8 +9,10 @@
 //! [`ingest_published_uses`] reads a place-use fact file; [`join_place_uses`]
 //! pairs its rows with graph nodes by exact byte range; and
 //! [`borrow_check_with_all_facts`] removes a syntactic move when the
-//! compiler copied the field. Modelled in `formal/rocq/RustFactsUseJoin.v`
-//! (invariants T0 to T5).
+//! compiler copied the field, and drops a use-after-move finding when the
+//! move and the later use touch different fields of one local. The join
+//! also reports how each method call takes its receiver. Modelled in
+//! `formal/rocq/RustFactsUseJoin.v` (invariants T0 to T9).
 
 use std::sync::Arc;
 
@@ -21,8 +23,10 @@ use libcpg_rust_fact_wire::uses::{
 };
 use libcpg_rust_fact_wire::TrustedSource;
 
-use crate::analysis::{borrow_check_from_pcg, place_capability_graph};
-use crate::graph::{CodePropertyGraph, NodeId, PlaceCapabilityEdgeKind};
+use crate::analysis::{
+    borrow_check_from_pcg, place_capability_graph, BorrowViolation, BorrowViolationKind,
+};
+use crate::graph::{CodePropertyGraph, CpgNodeKind, NodeId, PlaceCapabilityEdgeKind};
 
 use super::{
     match_by_unique_key, refine_with_copy_facts, FactUnit, JoinRefusal, RefinedBorrowReport,
@@ -262,7 +266,9 @@ pub struct UseJoin {
     matched: Vec<PlaceUseMatch>,
     copied_operands: Vec<NodeId>,
     implicit_borrows: Vec<ImplicitBorrow>,
+    receivers: Vec<(NodeId, PlaceAccess)>,
     compiler_only: Vec<usize>,
+    facts: Arc<[PlaceUseFact]>,
 }
 
 impl UseJoin {
@@ -292,6 +298,34 @@ impl UseJoin {
             .iter()
             .find(|pair| pair.operation == operation)
             .map(|pair| pair.access)
+    }
+
+    /// The fact paired with the relation that has `node` as its expression
+    /// or as the local it starts from.
+    #[must_use]
+    pub fn fact_at(&self, node: NodeId) -> Option<&PlaceUseFact> {
+        self.matched
+            .iter()
+            .find(|pair| pair.operation == node || pair.operand == node)
+            .and_then(|pair| self.facts.get(pair.fact))
+    }
+
+    /// How the method call at the graph node `call` borrows its receiver:
+    /// [`PlaceAccess::SharedBorrow`] or [`PlaceAccess::TwoPhaseMutBorrow`].
+    /// `None` when the compiler recorded no receiver borrow for it, for
+    /// example when the receiver is taken by value.
+    #[must_use]
+    pub fn receiver_mode_at(&self, call: NodeId) -> Option<PlaceAccess> {
+        self.receivers
+            .binary_search_by_key(&call, |&(node, _)| node)
+            .ok()
+            .map(|index| self.receivers[index].1)
+    }
+
+    /// Method calls whose receiver borrow the compiler recorded, by node.
+    #[must_use]
+    pub fn receiver_modes(&self) -> &[(NodeId, PlaceAccess)] {
+        &self.receivers
     }
 
     /// Receiver borrows the compiler inserted, in fact order.
@@ -351,6 +385,45 @@ pub fn transfer_matches_expression(fact: &PlaceUseFact, operation_text: &[u8]) -
             .iter()
             .all(|step| matches!(step, PathStep::Field(_)))
         && field_path_segments(operation_text) == Some(fact.path.len())
+}
+
+/// Whether two paths from one local name places that cannot overlap: at
+/// the first position where they differ, both steps are fields.
+///
+/// A path and any extension of it overlap (`pair` and `pair.left`), so they
+/// are not disjoint. Paths that differ at a dereference are not treated as
+/// disjoint.
+#[must_use]
+pub fn paths_are_disjoint(first: &[PathStep], second: &[PathStep]) -> bool {
+    first
+        .iter()
+        .zip(second)
+        .find(|(left, right)| left != right)
+        .is_some_and(|pair| matches!(pair, (PathStep::Field(_), PathStep::Field(_))))
+}
+
+/// Whether the facts for a move and for a later use show that the use does
+/// not touch what was moved: both are in one body, start from one compiler
+/// local, and their paths are disjoint.
+#[must_use]
+pub fn disjoint_field_refutes(moved: &PlaceUseFact, used: &PlaceUseFact) -> bool {
+    moved.body == used.body
+        && moved.base_local == used.base_local
+        && paths_are_disjoint(&moved.path, &used.path)
+}
+
+/// Whether `rest`, the source text right after a receiver expression, makes
+/// that expression the receiver of a method call: `.name(`.
+#[must_use]
+pub fn is_method_call_on(rest: &[u8]) -> bool {
+    let Some((b'.', name)) = rest.split_first() else {
+        return false;
+    };
+    let length = name
+        .iter()
+        .take_while(|&&byte| is_identifier_byte(byte))
+        .count();
+    length > 0 && !name[0].is_ascii_digit() && name.get(length) == Some(&b'(')
 }
 
 fn range_of(cpg: &CodePropertyGraph, node: NodeId) -> (usize, usize) {
@@ -450,6 +523,35 @@ pub fn join_place_uses(
             compiler_only.push(position);
         }
     }
+    // Receiver mode: an implicit borrow whose expression starts a method
+    // call. Of the calls that start there, the innermost is the one that
+    // takes this receiver.
+    let mut receivers = Vec::with_capacity(implicit_borrows.len());
+    for borrow in &implicit_borrows {
+        if !is_method_call_on(&source[borrow.end_byte..]) {
+            continue;
+        }
+        let innermost = cpg
+            .nodes()
+            .filter(|node| matches!(node.kind, CpgNodeKind::Call { .. }))
+            .filter(|node| {
+                node.range.start as usize == borrow.start_byte
+                    && node.range.end as usize > borrow.end_byte
+            })
+            .min_by_key(|node| (node.range.end, node.id));
+        if let Some(call) = innermost {
+            receivers.push((call.id, borrow.access));
+        }
+    }
+    receivers.sort_unstable();
+    // Two borrows cannot name one call; if the graph says otherwise the
+    // call's mode is ambiguous and is not reported.
+    let ambiguous: Vec<NodeId> = receivers
+        .windows(2)
+        .filter(|pair| pair[0].0 == pair[1].0)
+        .map(|pair| pair[0].0)
+        .collect();
+    receivers.retain(|(call, _)| !ambiguous.contains(call));
     let mut copied_operands: Vec<NodeId> = matched
         .iter()
         .filter(|pair| pair.access == PlaceAccess::Copy)
@@ -462,7 +564,9 @@ pub fn join_place_uses(
         matched,
         copied_operands,
         implicit_borrows,
+        receivers,
         compiler_only,
+        facts: Arc::from(uses),
     })
 }
 
@@ -496,6 +600,11 @@ pub fn place_capability_graph_with_all_facts(
 }
 
 /// `borrow_check` over the graph refined by whole-local and field Copy facts.
+///
+/// In addition, a use-after-move finding is set aside, and listed by
+/// [`RefinedBorrowReport::refuted_by_disjoint_fields`], when the move and
+/// the later use both have matched facts on one compiler local with
+/// disjoint field paths (`names.first` moved, then `names.last` used).
 pub fn borrow_check_with_all_facts(
     cpg: &CodePropertyGraph,
     function: NodeId,
@@ -503,6 +612,20 @@ pub fn borrow_check_with_all_facts(
     uses: &UseJoin,
 ) -> Result<RefinedBorrowReport, JoinRefusal> {
     let refined = place_capability_graph_with_all_facts(cpg, function, sites, uses)?;
-    let violations = borrow_check_from_pcg(cpg, function, refined.pcg());
-    Ok(RefinedBorrowReport::from_parts(refined, violations))
+    let (refuted, violations): (Vec<BorrowViolation>, Vec<BorrowViolation>) =
+        borrow_check_from_pcg(cpg, function, refined.pcg())
+            .into_iter()
+            .partition(|violation| {
+                violation.kind == BorrowViolationKind::UseAfterMove
+                    && match (
+                        uses.fact_at(violation.conflicting_operation),
+                        uses.fact_at(violation.operation),
+                    ) {
+                        (Some(moved), Some(used)) => disjoint_field_refutes(moved, used),
+                        _ => false,
+                    }
+            });
+    Ok(RefinedBorrowReport::from_parts(
+        refined, violations, refuted,
+    ))
 }

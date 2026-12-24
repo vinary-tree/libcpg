@@ -63,7 +63,8 @@ prove:
 
 The driver today reports uses of locals and of field paths, source-level
 borrows, and the control skeleton. Borrow rows carry no lifetimes, so they
-change no finding yet.
+remove no finding yet; they do say how each method call takes its receiver
+(`UseJoin::receiver_mode_at`).
 Three analyses groups wait on families that need new driver work:
 
 - **Trait resolution** (resolved callee, `Copy`/`Drop` decisions): sharpens

@@ -15,7 +15,11 @@ Import ListNotations.
     PROPERTY T2 prop_t2_each_fact_and_each_expression_is_paired_at_most_once ANCHOR join_place_uses
     PROPERTY T3 prop_t3_only_a_matched_field_copy_marks_an_operand_copied ANCHOR copy_at
     PROPERTY T4 prop_t4_shifted_text_is_refused_not_mispaired ANCHOR join_place_uses
-    PROPERTY T5 prop_t5_facts_for_other_source_match_nothing ANCHOR join_place_uses *)
+    PROPERTY T5 prop_t5_facts_for_other_source_match_nothing ANCHOR join_place_uses
+    PROPERTY T6 prop_t6_disjoint_paths_differ_first_at_two_fields ANCHOR paths_are_disjoint
+    PROPERTY T7 prop_t7_refutation_needs_one_local_and_disjoint_paths ANCHOR disjoint_field_refutes
+    PROPERTY T8 prop_t8_a_receiver_is_followed_by_a_method_name_and_parenthesis ANCHOR is_method_call_on
+    PROPERTY T9 prop_t9_a_receiver_mode_comes_from_one_implicit_borrow_at_the_call_start ANCHOR receiver_mode_at *)
 
 (** A decoded row. [steps] holds [true] for a field step and [false] for a
     dereference; [well_formed] says the wire padding and step codes were
@@ -187,6 +191,187 @@ Proof.
   intros facts relations fact relation [describes _]. discriminate.
 Qed.
 
+(** ** Disjoint field paths
+
+    A step is a field (by index) or a dereference. A place is the list of
+    steps from a local. Two places overlap when one is a prefix of the
+    other: moving [pair] moves [pair.one], and using [pair.one] touches
+    part of [pair]. *)
+Inductive Step := Field (index : nat) | Deref.
+
+Definition step_eqb (one two : Step) : bool :=
+  match one, two with
+  | Field a, Field b => a =? b
+  | Deref, Deref => true
+  | _, _ => false
+  end.
+
+Lemma step_eqb_eq : forall one two, step_eqb one two = true <-> one = two.
+Proof.
+  intros [a |] [b |]; simpl; split; intro same; try discriminate; try reflexivity.
+  - apply Nat.eqb_eq in same. subst. reflexivity.
+  - injection same as same. subst. apply Nat.eqb_refl.
+Qed.
+
+Fixpoint disjoint (first second : list Step) : bool :=
+  match first, second with
+  | one :: first_rest, two :: second_rest =>
+      if step_eqb one two then disjoint first_rest second_rest
+      else match one, two with
+           | Field _, Field _ => true
+           | _, _ => false
+           end
+  | _, _ => false
+  end.
+
+Definition prefix (short long : list Step) : Prop :=
+  exists rest, long = short ++ rest.
+
+(** T6: disjoint paths share a prefix and then name two different fields,
+    so neither is a prefix of the other, and the relation is symmetric. *)
+Theorem disjoint_paths_differ_first_at_two_fields : forall first second,
+  disjoint first second = true ->
+  exists common a b first_rest second_rest,
+    first = common ++ Field a :: first_rest /\
+    second = common ++ Field b :: second_rest /\ a <> b.
+Proof.
+  induction first as [| one first_rest hypothesis]; intros second found;
+    [discriminate |].
+  destruct second as [| two second_rest]; [discriminate |].
+  simpl in found. destruct (step_eqb one two) eqn:same.
+  - apply step_eqb_eq in same. subst two.
+    destruct (hypothesis second_rest found)
+      as [common [a [b [first_tail [second_tail [first_is [second_is differ]]]]]]].
+    exists (one :: common), a, b, first_tail, second_tail.
+    subst. repeat split; try reflexivity. exact differ.
+  - destruct one as [a |]; destruct two as [b |]; try discriminate.
+    exists [], a, b, first_rest, second_rest. repeat split; try reflexivity.
+    intro equal. subst. simpl in same. rewrite Nat.eqb_refl in same. discriminate.
+Qed.
+
+Theorem disjoint_paths_do_not_overlap : forall first second,
+  disjoint first second = true -> ~ prefix first second /\ ~ prefix second first.
+Proof.
+  intros first second found.
+  destruct (disjoint_paths_differ_first_at_two_fields first second found)
+    as [common [a [b [first_rest [second_rest [first_is [second_is differ]]]]]]].
+  subst. split; intros [rest overlap]; rewrite <- app_assoc in overlap;
+    apply app_inv_head in overlap; simpl in overlap; injection overlap as same _;
+    congruence.
+Qed.
+
+Theorem disjoint_is_symmetric : forall first second,
+  disjoint first second = disjoint second first.
+Proof.
+  induction first as [| one first_rest hypothesis]; intros [| two second_rest];
+    try reflexivity.
+  simpl. destruct (step_eqb one two) eqn:same.
+  - apply step_eqb_eq in same. subst.
+    replace (step_eqb two two) with true
+      by (symmetry; apply step_eqb_eq; reflexivity).
+    apply hypothesis.
+  - destruct (step_eqb two one) eqn:back.
+    + apply step_eqb_eq in back. subst.
+      assert (step_eqb one one = true) by (apply step_eqb_eq; reflexivity).
+      congruence.
+    + destruct one, two; reflexivity.
+Qed.
+
+(** A place fact: the body, the compiler local and the path. *)
+Record PlaceFact := { place_body : nat; place_local : nat; place_path : list Step }.
+
+Definition refutes (moved used : PlaceFact) : bool :=
+  (place_body moved =? place_body used) && (place_local moved =? place_local used)
+  && disjoint (place_path moved) (place_path used).
+
+(** T7: a use-after-move finding is set aside only when the move and the
+    use start from one local of one body and their places do not overlap. *)
+Theorem refutation_needs_one_local_and_disjoint_paths : forall moved used,
+  refutes moved used = true ->
+  place_body moved = place_body used /\ place_local moved = place_local used /\
+  ~ prefix (place_path moved) (place_path used) /\
+  ~ prefix (place_path used) (place_path moved).
+Proof.
+  intros moved used found. unfold refutes in found.
+  rewrite !andb_true_iff, !Nat.eqb_eq in found.
+  destruct found as [[same_body same_local] apart].
+  destruct (disjoint_paths_do_not_overlap _ _ apart) as [forward backward].
+  repeat split; assumption.
+Qed.
+
+Theorem a_move_is_never_refuted_by_a_use_of_the_same_place : forall fact,
+  refutes fact fact = false.
+Proof.
+  intros [body local path]. unfold refutes. simpl. rewrite !Nat.eqb_refl. simpl.
+  induction path as [| step rest hypothesis]; [reflexivity |].
+  simpl. replace (step_eqb step step) with true
+    by (symmetry; apply step_eqb_eq; reflexivity).
+  exact hypothesis.
+Qed.
+
+(** ** Receiver mode
+
+    The text after a receiver is classified by three observations: whether
+    it starts with a dot, how many identifier bytes follow (and whether the
+    first is a digit), and whether an opening parenthesis comes next. *)
+Record After := {
+  starts_with_dot : bool;
+  name_length : nat;
+  name_starts_with_digit : bool;
+  parenthesis_follows : bool
+}.
+
+Definition method_call (rest : After) : bool :=
+  starts_with_dot rest && negb (name_length rest =? 0)
+  && negb (name_starts_with_digit rest) && parenthesis_follows rest.
+
+(** T8: a receiver is followed by a dot, a method name and a parenthesis;
+    a tuple field (`.0`) or a plain field (`.name`) is not a call. *)
+Theorem a_receiver_is_followed_by_a_method_name_and_parenthesis : forall rest,
+  method_call rest = true ->
+  starts_with_dot rest = true /\ 0 < name_length rest /\
+  name_starts_with_digit rest = false /\ parenthesis_follows rest = true.
+Proof.
+  intros rest found. unfold method_call in found.
+  rewrite !andb_true_iff, !negb_true_iff, Nat.eqb_neq in found.
+  destruct found as [[[dot named] letter] open]. repeat split; try assumption. lia.
+Qed.
+
+(** An implicit borrow (start, end, access) and a call (node, start, end).
+    A mode is reported for a call when a borrow of access 3 or 5 starts
+    where the call starts and ends inside it, and no second borrow claims
+    the same call. *)
+Definition claims (borrow : nat * nat * nat) (call : nat * nat * nat) : Prop :=
+  let '(borrow_start, borrow_end, _) := borrow in
+  let '(_, call_start, call_end) := call in
+  borrow_start = call_start /\ borrow_end < call_end.
+
+Definition reported (borrows : list (nat * nat * nat)) (call : nat * nat * nat)
+    (mode : nat) : Prop :=
+  exists borrow, In borrow borrows /\ claims borrow call /\ snd borrow = mode /\
+    (mode = 3 \/ mode = 5) /\
+    forall other, In other borrows -> claims other call -> other = borrow.
+
+(** T9: a call has at most one reported mode, and it is a borrow mode. *)
+Theorem a_receiver_mode_comes_from_one_implicit_borrow_at_the_call_start :
+  forall borrows call mode other_mode,
+  reported borrows call mode -> reported borrows call other_mode ->
+  mode = other_mode /\ (mode = 3 \/ mode = 5).
+Proof.
+  intros borrows call mode other_mode
+    [borrow [present [claimed [is_mode [borrow_mode only]]]]]
+    [other [other_present [other_claimed [other_is _]]]].
+  rewrite (only other other_present other_claimed) in other_is.
+  split; [congruence | exact borrow_mode].
+Qed.
+
+Print Assumptions disjoint_paths_differ_first_at_two_fields.
+Print Assumptions disjoint_paths_do_not_overlap.
+Print Assumptions disjoint_is_symmetric.
+Print Assumptions refutation_needs_one_local_and_disjoint_paths.
+Print Assumptions a_move_is_never_refuted_by_a_use_of_the_same_place.
+Print Assumptions a_receiver_is_followed_by_a_method_name_and_parenthesis.
+Print Assumptions a_receiver_mode_comes_from_one_implicit_borrow_at_the_call_start.
 Print Assumptions admitted_use_is_typed_and_in_source.
 Print Assumptions transfer_pairs_only_with_a_field_path_of_equal_length.
 Print Assumptions each_fact_and_each_expression_is_paired_at_most_once.

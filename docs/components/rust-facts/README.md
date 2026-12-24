@@ -250,14 +250,66 @@ pub fn field_copy_then_reuse(pair: Pair) -> usize {
 `pair.left` was copied, so the first move is removed. In `field_move`, where
 the compiler moved the field, the move relation is unchanged.
 
+### Moves of different fields
+
+```rust
+pub struct Names {
+    pub first: String,
+    pub last: String,
+}
+
+pub fn two_field_moves(names: Names) -> usize {
+    let first = names.first; // syntax: a move of `names`
+    let last = names.last;   // syntax: use of `names` after that move
+    first.len() + last.len()
+}
+```
+
+Both transfers are real moves, so no move can be removed from the graph.
+The facts still settle it: the first moves the path `[Field 0]` and the
+second uses the path `[Field 1]`, both from the same compiler local.
+
+Two paths from one local are **disjoint** when, at the first position where
+they differ, both steps are fields. Writing a path as a list of steps, the
+places $`p`$ and $`q`$ overlap exactly when one is a prefix of the
+other, and
+
+```math
+\operatorname{disjoint}(p, q) \implies p \not\sqsubseteq q \;\land\; q \not\sqsubseteq p
+```
+
+where $`\sqsubseteq`$ is "is a prefix of". A path and its extension
+(`names` and `names.first`) are therefore never disjoint, and paths that
+part at a dereference are not treated as disjoint.
+
+`borrow_check_with_all_facts` sets a use-after-move finding aside when the
+move and the later use both have matched facts in one body, on one compiler
+local, with disjoint paths. Such findings are not in `violations()`; they
+are listed by `refuted_by_disjoint_fields()` so a caller can see what was
+dropped and why.
+
+### How a method call takes its receiver
+
+`join.receiver_mode_at(call)` answers, for a method-call node, how the
+compiler borrowed the receiver:
+
+| Source | Mode |
+|---|---|
+| `text.len()` | shared borrow |
+| `items.push(1)` | two-phase mutable borrow |
+| a receiver taken by value | none (a site Move fact covers it) |
+
+A mode is reported when an implicit receiver borrow is followed in the text
+by `.name(` and a call node starts at the receiver; of several such calls
+(`a.b().c()`), the innermost is used. This is the input a mutation or
+effect analysis needs to tell a reading call from a mutating one.
+
 ### What does not change
 
-A Move fact for a field changes nothing: telling a move of one field from a
-move of the whole value needs path-aware reasoning the syntactic graph does
-not have. Borrow facts change no finding either. A file the driver accepts
-has already passed the compiler's borrow checker, and these rows carry no
-borrow lifetimes; they are exposed for callers (`access_at`,
-`implicit_borrows`) and labelled with their compilation.
+Borrow facts remove no finding. A file the driver accepts has already
+passed the compiler's borrow checker, and these rows carry no borrow
+lifetimes; removing a false conflicting-borrow finding needs the
+borrow-region facts, which the driver does not publish yet.
 
 ## Holding facts for many files
 
@@ -381,7 +433,7 @@ written statement of the invariant.
 | [`RustFactsStore.v`](../../../formal/rocq/RustFactsStore.v) | S0–S5: a lookup returns exactly the inserted compilations of the queried text, insertion is idempotent and order-independent, unknown text finds nothing, entries are distinct | `src/rustfacts/store_tests.rs` |
 | [`RustFactsUseWire.v`](../../../formal/rocq/RustFactsUseWire.v) | W0–W5: the place-use row layout and acceptance rule | `rust-facts/wire/tests/uses.rs` |
 | [`RustFactsPlaceUse.v`](../../../formal/rocq/RustFactsPlaceUse.v) | U0–U5: the driver's admission rule and per-body count | `rust-facts/driver/tests/place_use.rs` |
-| [`RustFactsUseJoin.v`](../../../formal/rocq/RustFactsUseJoin.v) | T0–T5: admission, the field-path pairing condition, one-to-one pairing, only a matched field Copy marks an operand copied, other text matches nothing | `src/rustfacts/uses_tests.rs` |
+| [`RustFactsUseJoin.v`](../../../formal/rocq/RustFactsUseJoin.v) | T0–T9: admission, the field-path pairing condition, one-to-one pairing, only a matched field Copy marks an operand copied, other text matches nothing, disjoint paths do not overlap, refutation needs one local, receiver-mode rule | `src/rustfacts/uses_tests.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
 (`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check

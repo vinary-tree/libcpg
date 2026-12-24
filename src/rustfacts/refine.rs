@@ -112,16 +112,30 @@ pub struct RefinedBorrowReport {
     unit: FactUnit,
     violations: Vec<BorrowViolation>,
     applied: Vec<AppliedCopyFact>,
+    refuted: Vec<BorrowViolation>,
 }
 
 impl RefinedBorrowReport {
     /// Assembles the report of a check that ran over `refined`.
-    pub(super) fn from_parts(refined: RefinedPcg, violations: Vec<BorrowViolation>) -> Self {
+    pub(super) fn from_parts(
+        refined: RefinedPcg,
+        violations: Vec<BorrowViolation>,
+        refuted: Vec<BorrowViolation>,
+    ) -> Self {
         Self {
             unit: refined.unit,
             violations,
             applied: refined.applied,
+            refuted,
         }
+    }
+
+    /// Findings the syntactic check made that compiler facts refute without
+    /// changing the graph: the move and the later use touch different
+    /// fields of the same local. They are not in [`Self::violations`].
+    #[must_use]
+    pub fn refuted_by_disjoint_fields(&self) -> &[BorrowViolation] {
+        &self.refuted
     }
 
     /// The compilation this report is valid for.
@@ -232,5 +246,6 @@ pub fn borrow_check_with_facts(
         unit: refined.unit,
         violations,
         applied: refined.applied,
+        refuted: Vec::new(),
     })
 }

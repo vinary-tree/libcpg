@@ -149,6 +149,73 @@ proptest! {
     }
 
     #[test]
+    fn prop_t6_disjoint_paths_differ_first_at_two_fields(first in paths(), second in paths()) {
+        // Independent statement: walk to the first difference.
+        let mut expected = false;
+        for position in 0..first.len().min(second.len()) {
+            if first[position] != second[position] {
+                expected = matches!(
+                    (first[position], second[position]),
+                    (PathStep::Field(_), PathStep::Field(_))
+                );
+                break;
+            }
+        }
+        prop_assert_eq!(paths_are_disjoint(&first, &second), expected);
+        prop_assert_eq!(paths_are_disjoint(&second, &first), expected);
+        // A path overlaps itself and every extension of itself.
+        prop_assert!(!paths_are_disjoint(&first, &first));
+        let mut extended = first.clone();
+        extended.extend_from_slice(&second);
+        prop_assert!(!paths_are_disjoint(&first, &extended));
+    }
+
+    #[test]
+    fn prop_t7_refutation_needs_one_local_and_disjoint_paths(
+        first in paths(),
+        second in paths(),
+        bodies in (0_u32..2, 0_u32..2),
+        locals in (1_u32..3, 1_u32..3),
+        accesses in (accesses(), accesses()),
+    ) {
+        let mut moved = fact(accesses.0, first.clone());
+        let mut used = fact(accesses.1, second.clone());
+        moved.body = bodies.0;
+        used.body = bodies.1;
+        moved.base_local = locals.0;
+        used.base_local = locals.1;
+        let expected = bodies.0 == bodies.1
+            && locals.0 == locals.1
+            && paths_are_disjoint(&first, &second);
+        prop_assert_eq!(disjoint_field_refutes(&moved, &used), expected);
+    }
+
+    #[test]
+    fn prop_t8_a_receiver_is_followed_by_a_method_name_and_parenthesis(
+        rest in prop_oneof![
+            r"\.[a-z_][a-z0-9_]{0,3}\(.{0,3}",
+            r"\.[a-z_][a-z0-9_]{0,3}.{0,3}",
+            r"\.[0-9]\(",
+            r"[ ;)]\.[a-z]\(",
+            r"\.\(",
+            "",
+        ],
+    ) {
+        let bytes = rest.as_bytes();
+        let name: Vec<u8> = bytes
+            .iter()
+            .skip(1)
+            .copied()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .collect();
+        let expected = bytes.first() == Some(&b'.')
+            && !name.is_empty()
+            && !name[0].is_ascii_digit()
+            && bytes.get(1 + name.len()) == Some(&b'(');
+        prop_assert_eq!(is_method_call_on(bytes), expected);
+    }
+
+    #[test]
     fn prop_t1_a_transfer_pairs_only_with_a_field_path_of_equal_length(
         access in accesses(),
         path in paths(),
@@ -234,6 +301,8 @@ mod with_parser {
             [
                 ("&mut text", "text", PlaceAccess::MutBorrow),
                 ("&text", "text", PlaceAccess::SharedBorrow),
+                ("names.first", "names", PlaceAccess::Move),
+                ("names.last", "names", PlaceAccess::Move),
                 ("pair.left", "pair", PlaceAccess::Copy),
                 ("pair.right", "pair", PlaceAccess::Move),
                 ("pair.right", "pair", PlaceAccess::Move),
@@ -248,15 +317,17 @@ mod with_parser {
         assert_eq!(
             receivers,
             [
+                ("first", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::SharedBorrow),
                 ("items", PlaceAccess::TwoPhaseMutBorrow),
+                ("last", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
                 ("text", PlaceAccess::SharedBorrow),
             ]
         );
         // The rest are compiler temporaries and reborrows through a reference.
-        assert_eq!(join.compiler_only().len(), 4);
+        assert_eq!(join.compiler_only().len(), 5);
         assert_eq!(
             join.matched().len() + join.implicit_borrows().len() + join.compiler_only().len(),
             facts.uses().len()
@@ -290,6 +361,64 @@ mod with_parser {
             .expect("facts describe the graph's source");
         assert!(refined.applied().is_empty());
         assert_eq!(refined.capability_edges().len(), 1);
+    }
+
+    #[test]
+    fn moves_of_different_fields_are_not_a_use_after_move() {
+        let cpg = graph(SOURCE);
+        let uses = join_place_uses(&cpg, &facts()).expect("facts describe the graph's source");
+        let sites = site_join(&cpg);
+        let target = function(&cpg, "two_field_moves");
+
+        // Syntax alone: `names.first` moves `names`, so `names.last` looks
+        // like a use after that move.
+        let before = borrow_check(&cpg, target).expect("syntactic check runs");
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].kind, BorrowViolationKind::UseAfterMove);
+
+        // The compiler's facts say the two transfers take different fields.
+        let after = borrow_check_with_all_facts(&cpg, target, &sites, &uses)
+            .expect("facts describe the graph's source");
+        assert!(after.violations().is_empty());
+        assert!(after.applied().is_empty());
+        let refuted = after.refuted_by_disjoint_fields();
+        assert_eq!(refuted.len(), 1);
+        assert_eq!(text(&cpg, refuted[0].conflicting_operation), "names.first");
+        assert_eq!(refuted[0], before[0]);
+
+        // The same field moved twice is not refuted: `field_move` has one
+        // move and no finding, and a fact is never disjoint from itself.
+        let first = uses
+            .fact_at(refuted[0].conflicting_operation)
+            .expect("the move has a matched fact");
+        assert!(!disjoint_field_refutes(first, first));
+    }
+
+    #[test]
+    fn method_calls_report_how_they_borrow_their_receiver() {
+        let cpg = graph(SOURCE);
+        let join = join_place_uses(&cpg, &facts()).expect("facts describe the graph's source");
+        let mut modes: Vec<_> = join
+            .receiver_modes()
+            .iter()
+            .map(|&(call, access)| (text(&cpg, call), access))
+            .collect();
+        modes.sort();
+        assert_eq!(
+            modes,
+            [
+                ("first.len()", PlaceAccess::SharedBorrow),
+                ("items.len()", PlaceAccess::SharedBorrow),
+                ("items.push(1)", PlaceAccess::TwoPhaseMutBorrow),
+                ("last.len()", PlaceAccess::SharedBorrow),
+                ("text.len()", PlaceAccess::SharedBorrow),
+                ("text.len()", PlaceAccess::SharedBorrow),
+                ("text.len()", PlaceAccess::SharedBorrow),
+            ]
+        );
+        for &(call, access) in join.receiver_modes() {
+            assert_eq!(join.receiver_mode_at(call), Some(access));
+        }
     }
 
     #[test]
@@ -340,6 +469,35 @@ mod with_parser {
                     .iter()
                     .any(|pair| pair.operand == node.id && pair.access == PlaceAccess::Copy);
                 prop_assert_eq!(join.copy_at(node.id), expected);
+            }
+        }
+
+        #[test]
+        fn prop_t9_a_receiver_mode_comes_from_one_implicit_borrow_at_the_call_start(seed in 0_u8..4) {
+            let _ = seed;
+            let cpg = graph(SOURCE);
+            let join = join_place_uses(&cpg, &facts()).expect("same source");
+            let mut calls: Vec<_> = join.receiver_modes().iter().map(|&(call, _)| call).collect();
+            let count = calls.len();
+            calls.dedup();
+            prop_assert_eq!(calls.len(), count);
+            for &(call, access) in join.receiver_modes() {
+                let range = cpg.node(call).expect("node exists").range;
+                let sources: Vec<_> = join
+                    .implicit_borrows()
+                    .iter()
+                    .filter(|borrow| {
+                        borrow.start_byte == range.start as usize
+                            && borrow.end_byte < range.end as usize
+                            && borrow.access == access
+                    })
+                    .collect();
+                prop_assert!(!sources.is_empty());
+                prop_assert!(matches!(
+                    access,
+                    PlaceAccess::SharedBorrow | PlaceAccess::TwoPhaseMutBorrow
+                ));
+                prop_assert!(is_method_call_on(&SOURCE.as_bytes()[sources[0].end_byte..]));
             }
         }
 

@@ -111,7 +111,12 @@ through fields only whose expression names exactly that many fields (T1);
 pairing is one-to-one on byte ranges that occur once on each side (T2); an
 operand is marked copied only by a matched field Copy, never by a Move (T3);
 a pair has one byte range on both sides (T4); and facts for other text pair
-with nothing (T5). The removal of a move is covered by
+with nothing (T5). Disjoint paths share a prefix and then name two
+different fields, so neither is a prefix of the other (T6); a use-after-move
+finding is set aside only for one local of one body with disjoint paths,
+never for the same place (T7); a receiver is followed by a method name and
+a parenthesis (T8); and a call has at most one reported receiver mode (T9).
+The removal of a move is covered by
 `RustFactsPcgRefinement.v`, whose Copy predicate is arbitrary.
 
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite

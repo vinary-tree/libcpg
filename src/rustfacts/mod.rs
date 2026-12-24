@@ -52,10 +52,11 @@ pub use refine::{
 };
 pub use store::{FactStore, UnitIndex, UnitTagged};
 pub use uses::{
-    admit_place_use, borrow_check_with_all_facts, field_path_segments, ingest_published_uses,
-    join_place_uses, place_capability_graph_with_all_facts, transfer_matches_expression,
-    ImplicitBorrow, PathStep, PlaceAccess, PlaceUseFact, PlaceUseMatch, RustUseFacts,
-    UseIngestPolicy, UseJoin, UseWireLimits,
+    admit_place_use, borrow_check_with_all_facts, disjoint_field_refutes, field_path_segments,
+    ingest_published_uses, is_method_call_on, join_place_uses, paths_are_disjoint,
+    place_capability_graph_with_all_facts, transfer_matches_expression, ImplicitBorrow, PathStep,
+    PlaceAccess, PlaceUseFact, PlaceUseMatch, RustUseFacts, UseIngestPolicy, UseJoin,
+    UseWireLimits,
 };
 
 #[cfg(test)]

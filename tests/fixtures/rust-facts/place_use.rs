@@ -29,3 +29,14 @@ pub fn receiver(mut items: Vec<u32>, text: String) -> usize {
     items.push(1);
     text.len() + items.len()
 }
+
+pub struct Names {
+    pub first: String,
+    pub last: String,
+}
+
+pub fn two_field_moves(names: Names) -> usize {
+    let first = names.first;
+    let last = names.last;
+    first.len() + last.len()
+}
