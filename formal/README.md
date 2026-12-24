@@ -82,6 +82,12 @@ of terminators (K3); the summary ignores terminator order (K4); and a function
 with no matched body has no summary (K5). The body join reuses the
 unique-key rule proved in `RustFactsSiteJoin.v`.
 
+[`RustFactsStore.v`](rocq/RustFactsStore.v) models the index from source text
+to accepted facts. A lookup returns only entries of the queried text (S0) and
+every inserted one (S1); inserting a present entry changes nothing (S2);
+lookup results do not depend on insertion order (S3); a text with no entry
+finds nothing (S4); and the store never holds an entry twice (S5).
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

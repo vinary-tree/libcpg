@@ -36,6 +36,7 @@ pub use libcpg_rust_fact_wire::Limits as WireLimits;
 mod control;
 mod join;
 mod refine;
+mod store;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
@@ -48,6 +49,7 @@ pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
     AppliedCopyFact, RefinedBorrowReport, RefinedPcg,
 };
+pub use store::{FactStore, UnitIndex, UnitTagged};
 
 #[cfg(test)]
 mod control_tests;
@@ -55,6 +57,8 @@ mod control_tests;
 mod join_tests;
 #[cfg(test)]
 mod refine_tests;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 

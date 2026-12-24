@@ -187,6 +187,32 @@ On the fixture the summaries are: `helper` has no call and can unwind;
 `branchy` has one declared call and twelve blocks; `calls_through` has one
 indirect call.
 
+## Holding facts for many files
+
+A caller that analyses many files keeps one `FactStore`. It has two indexes,
+`sites` and `control`, each a `UnitIndex` over values that ingestion accepted.
+
+```rust
+use libcpg::rustfacts::{FactStore, RustFacts};
+
+fn remember(store: &mut FactStore, facts: RustFacts) -> bool {
+    // `false` when these exact facts for this exact text are already stored.
+    store.sites.insert(facts)
+}
+
+fn facts_for(store: &FactStore, source: &[u8]) -> usize {
+    // Every stored compilation of exactly this text; empty if it was edited.
+    store.sites.lookup(source).len()
+}
+```
+
+An entry is identified by two digests: the compiled text and the fact bytes.
+The same text can therefore hold several compilations (different compiler
+arguments or target), and `lookup` returns all of them ordered by fact
+digest. `lookup` hashes the text it is given and returns a unit only when the
+unit describes that text exactly, so a store cannot hand out stale facts: an
+edited file simply finds nothing. The store does no I/O.
+
 ## Which analyses benefit
 
 [The consumer map](consumer-map.md) lists, for each existing analysis, which
@@ -280,6 +306,7 @@ written statement of the invariant.
 | [`RustFactsSiteJoin.v`](../../../formal/rocq/RustFactsSiteJoin.v) | J0–J5: partial one-to-one map, order independence, collisions only remove matches, other source matches nothing | `src/rustfacts/join_tests.rs` |
 | [`RustFactsPcgRefinement.v`](../../../formal/rocq/RustFactsPcgRefinement.v) | P0–P5: only removals, each removal justified by a Copy fact, identity without Copy facts, surviving moves keep their issue, borrows untouched | `src/rustfacts/refine_tests.rs` |
 | [`RustFactsControlSummary.v`](../../../formal/rocq/RustFactsControlSummary.v) | K0–K5: exact counts, the no-unwind claim is sound and complete, call classes partition the terminators, order independence, no summary for an unmatched function | `src/rustfacts/control_tests.rs` |
+| [`RustFactsStore.v`](../../../formal/rocq/RustFactsStore.v) | S0–S5: a lookup returns exactly the inserted compilations of the queried text, insertion is idempotent and order-independent, unknown text finds nothing, entries are distinct | `src/rustfacts/store_tests.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
 (`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check
