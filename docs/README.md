@@ -348,6 +348,14 @@ let slice = backward_slice(&cpg, func, 256);         // bounded backward slice
 
 [Compiler-derived Rust facts: ingestion, join and refinement](components/rust-facts/README.md)
 
+[Compiler-derived Rust facts: integration guide and release record](components/rust-facts/release.md)
+
+[Compiler-derived Rust facts: differential controls](components/rust-facts/controls.md)
+
+[Compiler-derived Rust facts: performance, stack and resource bounds](components/rust-facts/performance.md)
+
+[Compiler-derived Rust facts: compatibility and security](components/rust-facts/compatibility-and-security.md)
+
 [Advisory taint and maybe-null analysis](components/graph/taint-analysis.md)
 
 [System dependence and interprocedural slicing](components/graph/system-dependence-slicing.md)

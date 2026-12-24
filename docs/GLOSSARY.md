@@ -1160,6 +1160,30 @@ operations. libcpg's PCG is reconstructed from typed Code Property Graph (CPG)
 evidence and is advisory; it is not rustc's compiler-derived PCG [[80]](#references).
 See [Theory 54](theory/54-place-capability-ownership-and-borrowing.md).
 
+### Compiler fact / Fact file / Receipt / Fact join / Fact refinement
+
+A **compiler fact** is one statement the Rust compiler made about a
+source file that syntax alone does not show, such as "this use copied
+the value" or "this call reaches that definition". The pinned **driver**
+publishes the facts for one file as a **fact file**, which begins with a
+**receipt**: the SHA-256 digests of the driver executable, the source
+text and the facts. libcpg **ingests** a fact file only for the exact
+source text and driver digest the caller supplies, **joins** each fact
+to the graph node with exactly its byte range, and **refines** a
+syntactic analysis by setting aside the findings an attached fact
+contradicts. A fact never adds a finding, and a missing fact changes
+nothing. Facts hold for one **compilation**: one compiler, target and
+configuration. See
+[`components/rust-facts/README.md`](components/rust-facts/README.md).
+
+### Differential control
+
+A comparison of one family of compiler facts with an independent tool on
+a committed fixture. Each row is classed **agreement**, **explained**
+(with its reason), **unsupported** (the tool cannot answer) or
+**disagreement**; only a disagreement fails. See
+[`components/rust-facts/controls.md`](components/rust-facts/controls.md).
+
 ### Ownership move / Borrow / Reborrow / Loan extent
 
 An **ownership move** transfers a non-`Copy` value's ownership to another

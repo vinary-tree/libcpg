@@ -52,6 +52,8 @@ step feature-test env CARGO_TARGET_DIR="$out/libcpg" \
     cargo test --offline --locked --features rust-facts,lang-rust --lib rustfacts
 step example env CARGO_TARGET_DIR="$out/libcpg" \
     cargo run --offline --locked --features rust-facts,lang-rust --example rust_facts_refine
+step example-pipeline env CARGO_TARGET_DIR="$out/libcpg" \
+    cargo run --offline --locked --features rust-facts,lang-rust --example rust_facts_pipeline
 
 if (( with_driver )); then
     # The driver refuses to run with any environment variable outside its

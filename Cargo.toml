@@ -278,6 +278,10 @@ tree-sitter-metta = { package = "tree-sitter-metta", path = "vendor/tree-sitter-
 name = "rust_facts_refine"
 required-features = ["rust-facts", "lang-rust"]
 
+[[example]]
+name = "rust_facts_pipeline"
+required-features = ["rust-facts", "lang-rust"]
+
 [[bench]]
 name = "scc_analysis"
 harness = false
