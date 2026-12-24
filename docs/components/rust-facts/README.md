@@ -1587,3 +1587,4 @@ Build output goes to `target/verification/rust-facts` (override with
 | Which analyses benefit | [consumer map](consumer-map.md) |
 | Independent tools asked to confirm the facts | [differential controls](controls.md) |
 | Time per step, stack and resource bounds | [performance](performance.md) |
+| Supported inputs, threats and open findings | [compatibility and security](compatibility-and-security.md) |

@@ -137,6 +137,8 @@ mod scale_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
+mod tamper_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod uses_tests;

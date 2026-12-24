@@ -1,0 +1,47 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title Who is trusted with what when compiler facts are produced and used
+
+|#FFC9C9|Untrusted input|
+start
+:One Rust source file\n(up to 4 MiB, UTF-8, LF, no included files,\nno macro definitions, no derives);
+
+|#FFD8A8|Driver, under a fixed service profile|
+:Refuse an unsupported source, compiler, target or profile;
+:Compile once with the pinned compiler\nfrom an owned copy of the source\n(memory, CPU, process, file and time limits);
+if (compiled, within limits,\nworker exited cleanly?) then (no)
+  :No file is published; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Write the facts and a receipt\n(digests of the driver, the source and the facts)\ninto an owner-only directory, atomically;
+
+|#FFF3BF|Fact file at rest|
+:Readable and writable by its owner;
+note right
+  The receipt is not a signature.
+  Whoever can write the file
+  can write a matching receipt.
+end note
+
+|#D0EBFF|libcpg, in the caller's process|
+:Caller supplies: the source text, its path,\nthe driver digest it trusts, and row budgets;
+if (receipt, digests, canonical form\nand budgets all hold?) then (no)
+  :Refuse the whole file; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Attach each fact to the graph node\nwith exactly its byte range;
+:Set a finding aside only when\nan attached fact contradicts it; <<#B2F2BB>>
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#FFC9C9> | untrusted input, or a refusal |
+  | <#FFD8A8> | driver: trusted to report what the compiler did |
+  | <#FFF3BF> | file at rest: protected only by file permissions |
+  | <#D0EBFF> | libcpg: checks the file against what the caller supplies |
+  | <#B2F2BB> | the only effect a fact can have |
+end legend
+@enduml
