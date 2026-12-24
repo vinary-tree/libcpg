@@ -187,6 +187,12 @@ On the fixture the summaries are: `helper` has no call and can unwind;
 `branchy` has one declared call and twelve blocks; `calls_through` has one
 indirect call.
 
+## Which analyses benefit
+
+[The consumer map](consumer-map.md) lists, for each existing analysis, which
+fact family can change its result, whether that family exists yet, and what a
+user would see change.
+
 ## Use
 
 The calls below are the ones `examples/rust_facts_refine.rs` makes; that

@@ -1,0 +1,93 @@
+# Which existing libcpg analyses compiler facts can sharpen.
+#
+# status:
+#   "implemented"   the refinement exists and is tested
+#   "available"     the facts are ingested and joined; the analysis does not consume them yet
+#   "needs-family"  the facts are not produced by the driver yet
+#   "negative"      no fact the compiler exposes changes this analysis; see reason
+#
+# `api` names a public libcpg item; a test checks that every name resolves.
+
+[[consumer]]
+api = "place_capability_graph"
+facts = "site Copy/Move"
+status = "implemented"
+entry = "rustfacts::place_capability_graph_with_facts"
+change = "a move relation assumed for lack of type evidence is removed when the compiler copied the operand"
+
+[[consumer]]
+api = "borrow_check"
+facts = "site Copy/Move"
+status = "implemented"
+entry = "rustfacts::borrow_check_with_facts"
+change = "a qualified use-after-move finding that rested only on such a move disappears"
+
+[[consumer]]
+api = "analyze_effects"
+facts = "control terminators: unwind action per terminator"
+status = "available"
+entry = "rustfacts::control_summary"
+change = "per function and build: whether any terminator can unwind, including compiler-inserted overflow and bounds assertions that syntax does not show"
+
+[[consumer]]
+api = "analyze_exception_flow"
+facts = "control terminators: unwind action per call"
+status = "available"
+entry = "rustfacts::join_calls"
+change = "per call: whether a panic in the callee unwinds into cleanup code, continues out of the caller, or aborts"
+
+[[consumer]]
+api = "resolve_calls"
+facts = "control terminators: call class"
+status = "available"
+entry = "rustfacts::join_calls"
+change = "a syntactic call is known to be a declared-function call or an indirect call; the callee's identity needs the trait-resolution family"
+
+[[consumer]]
+api = "devirtualize"
+facts = "trait resolution: resolved callee per call"
+status = "needs-family"
+entry = ""
+change = "a trait-method call resolves to one implementation when the compiler resolved it"
+
+[[consumer]]
+api = "analyze_missing_authz"
+facts = "trait resolution: resolved callee per call"
+status = "needs-family"
+entry = ""
+change = "an authorization check reached through a trait method stops being an unresolved call"
+
+[[consumer]]
+api = "analyze_resource_leaks"
+facts = "drop and storage: drop points per place"
+status = "needs-family"
+entry = ""
+change = "a leak finding on a value the compiler drops on every path is refuted for the build"
+
+[[consumer]]
+api = "check_typestate"
+facts = "drop and storage: drop points per place"
+status = "needs-family"
+entry = ""
+change = "end-of-life transitions come from compiler drop points instead of lexical scope ends"
+
+[[consumer]]
+api = "communication_deadlocks"
+facts = "trait resolution plus drop and storage"
+status = "needs-family"
+entry = ""
+change = "a user method merely named `lock` no longer forms a lock-order edge; guard lifetime ends at the compiler's drop point"
+
+[[consumer]]
+api = "may_happen_in_parallel"
+facts = "coroutine: suspension points"
+status = "needs-family"
+entry = ""
+change = "suspension points of async functions come from the compiler's yield terminators"
+
+[[consumer]]
+api = "atomicity_candidates"
+facts = "coroutine plus drop and storage"
+status = "needs-family"
+entry = ""
+change = "a guard held across a suspension point is reported from compiler facts"

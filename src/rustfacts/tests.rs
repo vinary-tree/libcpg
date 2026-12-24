@@ -377,3 +377,46 @@ fn facts_published_by_the_pinned_driver_are_ingested() {
         Err(RustFactError::Receipt(ReceiptError::Source))
     );
 }
+
+/// Every analysis named in the consumer map is a public libcpg item.
+#[test]
+fn consumer_map_names_resolve() {
+    #[allow(unused_imports)]
+    use crate::{
+        analyze_effects, analyze_exception_flow, analyze_missing_authz, analyze_resource_leaks,
+        atomicity_candidates, borrow_check, check_typestate, communication_deadlocks, devirtualize,
+        may_happen_in_parallel, place_capability_graph, resolve_calls,
+    };
+    let resolved = [
+        "analyze_effects",
+        "analyze_exception_flow",
+        "analyze_missing_authz",
+        "analyze_resource_leaks",
+        "atomicity_candidates",
+        "borrow_check",
+        "check_typestate",
+        "communication_deadlocks",
+        "devirtualize",
+        "may_happen_in_parallel",
+        "place_capability_graph",
+        "resolve_calls",
+    ];
+    let map = include_str!("../../docs/components/rust-facts/consumer-map.toml");
+    let mut named: Vec<&str> = map
+        .lines()
+        .filter_map(|line| line.strip_prefix("api = \""))
+        .filter_map(|rest| rest.strip_suffix('"'))
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, resolved);
+    for entry in map
+        .lines()
+        .filter_map(|line| line.strip_prefix("status = \""))
+    {
+        let status = entry.trim_end_matches('"');
+        assert!(
+            ["implemented", "available", "needs-family", "negative"].contains(&status),
+            "unknown status {status}"
+        );
+    }
+}
