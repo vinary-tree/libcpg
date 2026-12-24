@@ -155,6 +155,7 @@ The same three steps apply:
 | Ingest | `ingest_published_control` | `RustControlFacts`: per body, its root byte range, block counts and typed terminators; refused like `ingest_published` |
 | Join | `join_bodies` | `BodyJoin`: a compiler body is paired with the graph's function node when both have exactly the same byte range and that range occurs once on each side |
 | Summarize | `control_summary` | `FunctionControlSummary` for a matched function, tagged with the `FactUnit`; `None` for an unmatched one |
+| Join calls | `join_calls` | `CallJoin`: a compiler call terminator is paired with the graph's call node under the same exact-range, once-on-each-side rule; `fact_at(call)` gives the call class and unwind action for that call |
 
 A body's range is the span of its root scope, used only when the compiler
 reports it as an exact span in the local source file. On the committed
@@ -174,6 +175,13 @@ and the number of calls in each class (declared, indirect, unknown, not a
 call), which add up to `$`|T|`$`. "Cannot unwind" is therefore a claim about
 every terminator of the matched body in this build, and a function with no
 matched body gets no summary instead of a default.
+
+`join_calls` gives the same information per call. On the fixture,
+`helper(base)` is a declared call and `callback(seed)` an indirect one; in
+this build a panic in either callee unwinds into cleanup code. A call written
+by a macro, or produced by lowering an operator, has no exact local span or
+no call node and stays unpaired. The body and call joins are instances of the
+pairing rule proved in `RustFactsSiteJoin.v`, with the byte range as the key.
 
 On the fixture the summaries are: `helper` has no call and can unwind;
 `branchy` has one declared call and twelve blocks; `calls_through` has one

@@ -40,9 +40,9 @@ mod refine;
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
 pub use control::{
-    control_summary, ingest_published_control, join_bodies, summarize_terminators, BodyControl,
-    BodyJoin, CallClass, ControlIngestPolicy, ControlWireLimits, FunctionControlSummary,
-    RustControlFacts, TerminatorFact, TerminatorSummary, UnwindAction,
+    control_summary, ingest_published_control, join_bodies, join_calls, summarize_terminators,
+    BodyControl, BodyJoin, CallClass, CallFact, CallJoin, ControlIngestPolicy, ControlWireLimits,
+    FunctionControlSummary, RustControlFacts, TerminatorFact, TerminatorSummary, UnwindAction,
 };
 pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,

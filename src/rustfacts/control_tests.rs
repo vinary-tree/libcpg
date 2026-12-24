@@ -32,6 +32,7 @@ fn terminators() -> impl Strategy<Value = Vec<TerminatorFact>> {
                 kind,
                 unwind,
                 call,
+                range: None,
             })
             .collect()
     })
@@ -174,6 +175,43 @@ mod with_parser {
         assert_eq!(through.terminators.declared_calls, 0);
         assert_eq!(through.terminators.indirect_calls, 1);
         assert_eq!(through.unit, *facts.unit());
+    }
+
+    #[test]
+    fn real_call_terminators_pair_with_the_graph_calls() {
+        let cpg = graph(SOURCE);
+        let facts = facts();
+        let join = join_calls(&cpg, &facts).expect("facts describe the graph's source");
+        let observed: Vec<_> = join
+            .matched()
+            .iter()
+            .map(|fact| {
+                let range = cpg.node(fact.call).expect("matched call exists").range;
+                (
+                    &SOURCE[range.start as usize..range.end as usize],
+                    fact.class,
+                    fact.unwind,
+                )
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                ("helper(base)", CallClass::Declared, UnwindAction::Cleanup),
+                ("callback(seed)", CallClass::Indirect, UnwindAction::Cleanup),
+            ]
+        );
+        assert_eq!(join.compiler_only(), 0);
+        assert!(join.source_only().is_empty());
+        for fact in join.matched() {
+            assert_eq!(join.fact_at(fact.call), Some(fact));
+        }
+        assert_eq!(join.unit(), facts.unit());
+        let edited = SOURCE.replace("total", "sum");
+        assert_eq!(
+            join_calls(&graph(&edited), &facts),
+            Err(JoinRefusal::SourceMismatch)
+        );
     }
 
     #[test]
