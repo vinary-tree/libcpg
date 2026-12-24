@@ -10,17 +10,17 @@
 
 [[consumer]]
 api = "place_capability_graph"
-facts = "site Copy/Move"
+facts = "site Copy/Move; place-use field Copy"
 status = "implemented"
-entry = "rustfacts::place_capability_graph_with_facts"
+entry = "rustfacts::place_capability_graph_with_all_facts"
 change = "a move relation assumed for lack of type evidence is removed when the compiler copied the operand"
 
 [[consumer]]
 api = "borrow_check"
-facts = "site Copy/Move"
+facts = "site Copy/Move; place-use field Copy"
 status = "implemented"
-entry = "rustfacts::borrow_check_with_facts"
-change = "a qualified use-after-move finding that rested only on such a move disappears"
+entry = "rustfacts::borrow_check_with_all_facts"
+change = "a qualified use-after-move finding that rested only on a move the compiler made a copy (of a whole local or of a field) disappears"
 
 [[consumer]]
 api = "analyze_effects"

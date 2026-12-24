@@ -52,6 +52,16 @@ pub struct RefinedPcg {
 }
 
 impl RefinedPcg {
+    /// Assembles a refinement computed elsewhere in this module tree.
+    pub(super) fn from_parts(unit: FactUnit, pcg: Pcg, applied: Vec<AppliedCopyFact>) -> Self {
+        Self { unit, pcg, applied }
+    }
+
+    /// The refined graph, for the checks that run over it.
+    pub(super) fn pcg(&self) -> &Pcg {
+        &self.pcg
+    }
+
     /// The compilation this refinement is valid for.
     #[must_use]
     pub fn unit(&self) -> &FactUnit {
@@ -105,6 +115,15 @@ pub struct RefinedBorrowReport {
 }
 
 impl RefinedBorrowReport {
+    /// Assembles the report of a check that ran over `refined`.
+    pub(super) fn from_parts(refined: RefinedPcg, violations: Vec<BorrowViolation>) -> Self {
+        Self {
+            unit: refined.unit,
+            violations,
+            applied: refined.applied,
+        }
+    }
+
     /// The compilation this report is valid for.
     #[must_use]
     pub fn unit(&self) -> &FactUnit {

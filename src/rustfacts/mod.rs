@@ -37,6 +37,7 @@ mod control;
 mod join;
 mod refine;
 mod store;
+mod uses;
 
 pub use join::{join_sites, match_by_unique_key, JoinRefusal, SiteJoin, SiteMatch, UnmatchedSite};
 
@@ -50,6 +51,12 @@ pub use refine::{
     AppliedCopyFact, RefinedBorrowReport, RefinedPcg,
 };
 pub use store::{FactStore, UnitIndex, UnitTagged};
+pub use uses::{
+    admit_place_use, borrow_check_with_all_facts, field_path_segments, ingest_published_uses,
+    join_place_uses, place_capability_graph_with_all_facts, transfer_matches_expression,
+    ImplicitBorrow, PathStep, PlaceAccess, PlaceUseFact, PlaceUseMatch, RustUseFacts,
+    UseIngestPolicy, UseJoin, UseWireLimits,
+};
 
 #[cfg(test)]
 mod control_tests;
@@ -61,6 +68,8 @@ mod refine_tests;
 mod store_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod uses_tests;
 
 /// Whether the compiler copied or moved the local at a use site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -187,6 +196,10 @@ pub enum RustFactError {
     /// undeclared body.
     #[error("a control row is outside the pinned registry")]
     ControlRow,
+    /// A place-use row carries a code outside the pinned registry or a
+    /// range outside the source text.
+    #[error("a place-use row is outside the pinned registry")]
+    PlaceUseRow,
     /// A buffer for the facts could not be allocated.
     #[error("allocation failed while ingesting facts")]
     Allocation,

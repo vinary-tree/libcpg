@@ -11,9 +11,10 @@ libcpg item, so the map cannot drift from the code silently.
 
 ## Terms
 
-- **Fact family**: one kind of compiler fact the driver publishes. Two exist:
-  **site** facts (a use of a local is a Copy or a Move) and **control** facts
-  (basic blocks and how each ends).
+- **Fact family**: one kind of compiler fact the driver publishes. Three
+  exist: **site** facts (a use of a local is a Copy or a Move), **control**
+  facts (basic blocks and how each ends), and **place-use** facts (a use
+  through a field path, and borrows).
 - **Consumer**: an existing analysis whose result a fact family can change.
 - **Sharpen**: remove a finding the compiler contradicts, or replace an
   assumption with an observed fact. A consumer never gains authority beyond
@@ -23,8 +24,8 @@ libcpg item, so the map cannot drift from the code silently.
 
 | Analysis | Fact family | Status | Observable change |
 |---|---|---|---|
-| `place_capability_graph` | site Copy/Move | implemented (`rustfacts::place_capability_graph_with_facts`) | a move assumed for lack of type evidence is removed when the compiler copied the operand |
-| `borrow_check` | site Copy/Move | implemented (`rustfacts::borrow_check_with_facts`) | a qualified use-after-move finding resting only on such a move disappears |
+| `place_capability_graph` | site Copy/Move, field Copy | implemented (`rustfacts::place_capability_graph_with_all_facts`) | a move assumed for lack of type evidence is removed when the compiler copied the operand |
+| `borrow_check` | site Copy/Move, field Copy | implemented (`rustfacts::borrow_check_with_all_facts`) | a qualified use-after-move finding resting only on such a move disappears |
 | `analyze_effects` | control: unwind action | facts available (`rustfacts::control_summary`) | whether any terminator of a function can unwind in this build, including compiler-inserted assertions |
 | `analyze_exception_flow` | control: unwind action per call | facts available (`rustfacts::join_calls`) | whether a panic in a callee enters cleanup, leaves the caller, or aborts |
 | `resolve_calls` | control: call class | facts available (`rustfacts::join_calls`) | a call is known to be declared or indirect |
@@ -60,7 +61,9 @@ prove:
 
 ## Families the driver does not produce yet
 
-The driver today reports only direct uses of locals and the control skeleton.
+The driver today reports uses of locals and of field paths, source-level
+borrows, and the control skeleton. Borrow rows carry no lifetimes, so they
+change no finding yet.
 Three analyses groups wait on families that need new driver work:
 
 - **Trait resolution** (resolved callee, `Copy`/`Drop` decisions): sharpens

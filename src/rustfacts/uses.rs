@@ -1,0 +1,508 @@
+//! Compiler place-use facts: uses through a field path, and borrows.
+//!
+//! The site profile says what the compiler did with a whole local. It says
+//! nothing about `pair.left` (one field of `pair` is copied; `pair` is not
+//! moved) or about borrows. Syntax cannot tell a field copy from a field
+//! move, so the syntactic ownership graph treats `let n = pair.left;` as a
+//! move of `pair`, and a later use of `pair` as a use after move.
+//!
+//! [`ingest_published_uses`] reads a place-use fact file; [`join_place_uses`]
+//! pairs its rows with graph nodes by exact byte range; and
+//! [`borrow_check_with_all_facts`] removes a syntactic move when the
+//! compiler copied the field. Modelled in `formal/rocq/RustFactsUseJoin.v`
+//! (invariants T0 to T5).
+
+use std::sync::Arc;
+
+use libcpg_rust_fact_wire::receipt;
+use libcpg_rust_fact_wire::uses::{
+    self as wire, PlaceUse, ACCESS_COPY, ACCESS_MOVE, ACCESS_MUT_BORROW, ACCESS_SHARED_BORROW,
+    ACCESS_TWO_PHASE_MUT_BORROW, MAX_PATH, PATH_DEREF, PATH_FIELD_LIMIT, PATH_UNUSED,
+};
+use libcpg_rust_fact_wire::TrustedSource;
+
+use crate::analysis::{borrow_check_from_pcg, place_capability_graph};
+use crate::graph::{CodePropertyGraph, NodeId, PlaceCapabilityEdgeKind};
+
+use super::{
+    match_by_unique_key, refine_with_copy_facts, FactUnit, JoinRefusal, RefinedBorrowReport,
+    RefinedPcg, RustFactError, SiteJoin, SiteRelation,
+};
+
+pub use libcpg_rust_fact_wire::uses::UseLimits as UseWireLimits;
+
+/// What a statement does with a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum PlaceAccess {
+    /// The place is copied; its owner keeps it.
+    Copy,
+    /// The place is moved out of.
+    Move,
+    /// `&place`.
+    SharedBorrow,
+    /// `&mut place`.
+    MutBorrow,
+    /// The implicit `&mut` of a method receiver.
+    TwoPhaseMutBorrow,
+}
+
+impl PlaceAccess {
+    /// Whether the access is a borrow.
+    #[must_use]
+    pub const fn is_borrow(self) -> bool {
+        matches!(
+            self,
+            Self::SharedBorrow | Self::MutBorrow | Self::TwoPhaseMutBorrow
+        )
+    }
+}
+
+/// One step from a local to the place a statement uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum PathStep {
+    /// A field, by declaration index.
+    Field(u32),
+    /// A dereference.
+    Deref,
+}
+
+/// One compiler-observed use of a place through a path, or borrow of a place.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct PlaceUseFact {
+    /// Index of the function body in the fact file.
+    pub body: u32,
+    /// Basic block of the statement.
+    pub basic_block: u32,
+    /// Index of the statement in its block.
+    pub statement_index: u32,
+    /// Compiler local the path starts from.
+    pub base_local: u32,
+    /// First byte of the expression in the source text.
+    pub start_byte: usize,
+    /// One past the last byte of the expression.
+    pub end_byte: usize,
+    /// What the statement does with the place.
+    pub access: PlaceAccess,
+    /// Steps from the local to the place; empty for the local itself.
+    pub path: Vec<PathStep>,
+}
+
+/// What the caller requires of a place-use fact file.
+#[derive(Debug, Clone, Copy)]
+pub struct UseIngestPolicy {
+    /// SHA-256 of the driver executable the caller ran.
+    pub expected_worker_sha256: [u8; 32],
+    /// Admission bounds for the wire bytes, source text and rows.
+    pub limits: UseWireLimits,
+}
+
+/// Verified compiler place-use facts for one exact source text.
+///
+/// The fields are private and [`ingest_published_uses`] is the only
+/// constructor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct RustUseFacts {
+    unit: FactUnit,
+    uses: Vec<PlaceUseFact>,
+}
+
+impl RustUseFacts {
+    /// Identity of the compilation these facts describe.
+    #[must_use]
+    pub fn unit(&self) -> &FactUnit {
+        &self.unit
+    }
+
+    /// The place uses, ordered by body, block and statement.
+    #[must_use]
+    pub fn uses(&self) -> &[PlaceUseFact] {
+        &self.uses
+    }
+}
+
+/// Converts one decoded row into a typed fact, or `None` when a field is
+/// outside the registry or the range is not inside the source text.
+#[must_use]
+pub fn admit_place_use(row: &PlaceUse, source_bytes: usize, bodies: usize) -> Option<PlaceUseFact> {
+    let access = match row.access {
+        ACCESS_COPY => PlaceAccess::Copy,
+        ACCESS_MOVE => PlaceAccess::Move,
+        ACCESS_SHARED_BORROW => PlaceAccess::SharedBorrow,
+        ACCESS_MUT_BORROW => PlaceAccess::MutBorrow,
+        ACCESS_TWO_PHASE_MUT_BORROW => PlaceAccess::TwoPhaseMutBorrow,
+        _ => return None,
+    };
+    let path_len = usize::from(row.path_len);
+    let start_byte = usize::try_from(row.start_byte).ok()?;
+    let end_byte = usize::try_from(row.end_byte).ok()?;
+    if (row.body as usize) >= bodies
+        || path_len > MAX_PATH
+        || start_byte >= end_byte
+        || end_byte > source_bytes
+        || (path_len == 0 && !access.is_borrow())
+        || row.path[path_len..].iter().any(|&slot| slot != PATH_UNUSED)
+    {
+        return None;
+    }
+    let mut path = Vec::with_capacity(path_len);
+    for &step in &row.path[..path_len] {
+        path.push(match step {
+            PATH_DEREF => PathStep::Deref,
+            field if field < PATH_FIELD_LIMIT => PathStep::Field(field),
+            _ => return None,
+        });
+    }
+    Some(PlaceUseFact {
+        body: row.body,
+        basic_block: row.basic_block,
+        statement_index: row.statement_index,
+        base_local: row.base_local,
+        start_byte,
+        end_byte,
+        access,
+        path,
+    })
+}
+
+/// Reads a published place-use fact file for `source`.
+///
+/// `path_label` is the label the driver recorded: the canonical absolute
+/// path of the file it compiled. Returns the facts when the receipt, the
+/// canonical decoding and every row are accepted, and the first refusal
+/// otherwise.
+pub fn ingest_published_uses(
+    file: &[u8],
+    source: &[u8],
+    path_label: &str,
+    policy: &UseIngestPolicy,
+) -> Result<RustUseFacts, RustFactError> {
+    let limits = &policy.limits;
+    if source.len() > limits.base.total_source_bytes || path_label.len() > limits.base.label_bytes {
+        return Err(RustFactError::SourceLimit);
+    }
+    let checked = receipt::check_receipt(
+        file,
+        source,
+        policy.expected_worker_sha256,
+        limits.base.artifact_bytes,
+    )
+    .map_err(RustFactError::Receipt)?;
+    let mut source_copy = Vec::new();
+    source_copy
+        .try_reserve_exact(source.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    source_copy.extend_from_slice(source);
+    let trusted = TrustedSource {
+        path_label: path_label.to_owned(),
+        bytes: source_copy,
+    };
+    let artifact = wire::decode(checked.wire, core::slice::from_ref(&trusted), limits)
+        .map_err(RustFactError::Decode)?;
+    let mut uses = Vec::new();
+    uses.try_reserve_exact(artifact.uses.len())
+        .map_err(|_| RustFactError::Allocation)?;
+    for row in &artifact.uses {
+        uses.push(
+            admit_place_use(row, source.len(), artifact.base.bodies.len())
+                .ok_or(RustFactError::PlaceUseRow)?,
+        );
+    }
+    Ok(RustUseFacts {
+        unit: FactUnit {
+            unit_identity: checked.unit_identity,
+            source_sha256: checked.source_sha256,
+            source_bytes: source.len(),
+            worker_sha256: checked.worker_sha256,
+            wire_sha256: checked.wire_sha256,
+            path_label: Arc::from(path_label),
+            schema_minor: artifact.base.minor,
+        },
+        uses,
+    })
+}
+
+/// A compiler row paired with the graph relation it describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct PlaceUseMatch {
+    /// Index of the fact in [`RustUseFacts::uses`].
+    pub fact: usize,
+    /// Expression node of the transfer or borrow (`pair.left`, `&text`).
+    pub operation: NodeId,
+    /// Node of the local the relation starts from (`pair`, `text`).
+    pub operand: NodeId,
+    /// What the compiler did.
+    pub access: PlaceAccess,
+}
+
+/// A borrow the compiler inserted for a method receiver, which has no
+/// expression of its own in the source (`text.len()`, `items.push(1)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct ImplicitBorrow {
+    /// Index of the fact in [`RustUseFacts::uses`].
+    pub fact: usize,
+    /// Byte range of the receiver expression.
+    pub start_byte: usize,
+    /// One past the last byte of the receiver expression.
+    pub end_byte: usize,
+    /// Shared, or two-phase mutable.
+    pub access: PlaceAccess,
+}
+
+/// The result of pairing place-use facts with graph relations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct UseJoin {
+    unit: FactUnit,
+    matched: Vec<PlaceUseMatch>,
+    copied_operands: Vec<NodeId>,
+    implicit_borrows: Vec<ImplicitBorrow>,
+    compiler_only: Vec<usize>,
+}
+
+impl UseJoin {
+    /// Identity of the compilation whose facts were joined.
+    #[must_use]
+    pub fn unit(&self) -> &FactUnit {
+        &self.unit
+    }
+
+    /// Paired facts, ordered by fact index.
+    #[must_use]
+    pub fn matched(&self) -> &[PlaceUseMatch] {
+        &self.matched
+    }
+
+    /// Whether the compiler copied a field out of the local at `operand`:
+    /// a matched Copy fact for a field path that starts at that node.
+    #[must_use]
+    pub fn copy_at(&self, operand: NodeId) -> bool {
+        self.copied_operands.binary_search(&operand).is_ok()
+    }
+
+    /// What the compiler did at the expression node `operation`, if paired.
+    #[must_use]
+    pub fn access_at(&self, operation: NodeId) -> Option<PlaceAccess> {
+        self.matched
+            .iter()
+            .find(|pair| pair.operation == operation)
+            .map(|pair| pair.access)
+    }
+
+    /// Receiver borrows the compiler inserted, in fact order.
+    #[must_use]
+    pub fn implicit_borrows(&self) -> &[ImplicitBorrow] {
+        &self.implicit_borrows
+    }
+
+    /// Indices of facts that were neither paired nor reported as implicit
+    /// borrows: compiler temporaries, reborrows, repeated or unmatched ranges.
+    #[must_use]
+    pub fn compiler_only(&self) -> &[usize] {
+        &self.compiler_only
+    }
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn is_plain_identifier(text: &[u8]) -> bool {
+    match text.split_first() {
+        Some((first, rest)) => {
+            (first.is_ascii_alphabetic() || *first == b'_')
+                && rest.iter().copied().all(is_identifier_byte)
+        }
+        None => false,
+    }
+}
+
+/// The number of `.name` segments when `text` is exactly an identifier
+/// followed by one or more of them (`pair.left`, `pair.inner.0`), else `None`.
+#[must_use]
+pub fn field_path_segments(text: &[u8]) -> Option<usize> {
+    let mut parts = text.split(|&byte| byte == b'.');
+    if !is_plain_identifier(parts.next()?) {
+        return None;
+    }
+    let mut segments = 0;
+    for part in parts {
+        if part.is_empty() || !part.iter().copied().all(is_identifier_byte) {
+            return None;
+        }
+        segments += 1;
+    }
+    (segments > 0).then_some(segments)
+}
+
+/// Whether a fact may be paired with a syntactic transfer whose expression
+/// text is `operation_text`: the fact is a Copy or Move through fields only,
+/// and the text is the local followed by exactly that many field names.
+#[must_use]
+pub fn transfer_matches_expression(fact: &PlaceUseFact, operation_text: &[u8]) -> bool {
+    !fact.access.is_borrow()
+        && fact
+            .path
+            .iter()
+            .all(|step| matches!(step, PathStep::Field(_)))
+        && field_path_segments(operation_text) == Some(fact.path.len())
+}
+
+fn range_of(cpg: &CodePropertyGraph, node: NodeId) -> (usize, usize) {
+    cpg.node(node).map_or((usize::MAX, usize::MAX), |node| {
+        (node.range.start as usize, node.range.end as usize)
+    })
+}
+
+/// Pairs each place-use fact with the graph relation whose expression has
+/// exactly the same byte range, when that range occurs once on each side.
+///
+/// * A Copy or Move through fields pairs with a syntactic move whose
+///   expression is the local followed by the same number of field names.
+/// * A borrow pairs with a syntactic borrow expression (`&x`, `&mut x`) of
+///   the same mutability.
+/// * A borrow of a whole local whose text is a plain identifier is reported
+///   as an implicit receiver borrow.
+///
+/// Everything else stays compiler-only. Refused when the graph does not
+/// carry the source text the facts describe.
+pub fn join_place_uses(
+    cpg: &CodePropertyGraph,
+    facts: &RustUseFacts,
+) -> Result<UseJoin, JoinRefusal> {
+    let source = cpg
+        .source_code()
+        .ok_or(JoinRefusal::SourceUnavailable)?
+        .as_bytes();
+    if !facts.unit().describes_source(source) {
+        return Err(JoinRefusal::SourceMismatch);
+    }
+    // Candidate relations: (operation, operand, kind), one per operation.
+    let mut relations = Vec::new();
+    for function in cpg.functions() {
+        let pcg = place_capability_graph(cpg, function.id)?;
+        relations.extend(
+            pcg.capability_edges
+                .iter()
+                .filter(|edge| edge.operation != edge.evidence.operand)
+                .map(|edge| (edge.operation, edge.evidence.operand, edge.kind)),
+        );
+    }
+    relations.sort_unstable_by_key(|&(operation, operand, _)| (operation, operand));
+    relations.dedup_by_key(|relation| relation.0);
+    let relation_keys: Vec<(usize, usize)> = relations
+        .iter()
+        .map(|&(operation, _, _)| range_of(cpg, operation))
+        .collect();
+    let uses = facts.uses();
+    let fact_keys: Vec<(usize, usize)> = uses
+        .iter()
+        .map(|fact| (fact.start_byte, fact.end_byte))
+        .collect();
+
+    let mut matched = Vec::with_capacity(uses.len().min(relations.len()));
+    let mut paired = vec![false; uses.len()];
+    for (fact_position, relation_position) in match_by_unique_key(&fact_keys, &relation_keys) {
+        let fact = &uses[fact_position];
+        let (operation, operand, kind) = relations[relation_position];
+        let text = &source[fact.start_byte..fact.end_byte];
+        let agrees = match kind {
+            PlaceCapabilityEdgeKind::Move => transfer_matches_expression(fact, text),
+            PlaceCapabilityEdgeKind::SharedBorrow => fact.access == PlaceAccess::SharedBorrow,
+            PlaceCapabilityEdgeKind::MutableBorrow => fact.access == PlaceAccess::MutBorrow,
+            _ => false,
+        };
+        if agrees {
+            paired[fact_position] = true;
+            matched.push(PlaceUseMatch {
+                fact: fact_position,
+                operation,
+                operand,
+                access: fact.access,
+            });
+        }
+    }
+    let mut implicit_borrows = Vec::new();
+    let mut compiler_only = Vec::new();
+    for (position, fact) in uses.iter().enumerate() {
+        if paired[position] {
+            continue;
+        }
+        let receiver = fact.path.is_empty()
+            && matches!(
+                fact.access,
+                PlaceAccess::SharedBorrow | PlaceAccess::TwoPhaseMutBorrow
+            )
+            && is_plain_identifier(&source[fact.start_byte..fact.end_byte]);
+        if receiver {
+            implicit_borrows.push(ImplicitBorrow {
+                fact: position,
+                start_byte: fact.start_byte,
+                end_byte: fact.end_byte,
+                access: fact.access,
+            });
+        } else {
+            compiler_only.push(position);
+        }
+    }
+    let mut copied_operands: Vec<NodeId> = matched
+        .iter()
+        .filter(|pair| pair.access == PlaceAccess::Copy)
+        .map(|pair| pair.operand)
+        .collect();
+    copied_operands.sort_unstable();
+    copied_operands.dedup();
+    Ok(UseJoin {
+        unit: facts.unit().clone(),
+        matched,
+        copied_operands,
+        implicit_borrows,
+        compiler_only,
+    })
+}
+
+fn confirm_source(cpg: &CodePropertyGraph, unit: &FactUnit) -> Result<(), JoinRefusal> {
+    let source = cpg.source_code().ok_or(JoinRefusal::SourceUnavailable)?;
+    if unit.describes_source(source.as_bytes()) {
+        Ok(())
+    } else {
+        Err(JoinRefusal::SourceMismatch)
+    }
+}
+
+/// `place_capability_graph` refined by both kinds of compiler Copy fact: a
+/// copied whole local (`sites`) and a copied field (`uses`).
+///
+/// A syntactic move is removed when a matched fact says the compiler copied
+/// at that operand. Both joins must describe the graph's source text.
+pub fn place_capability_graph_with_all_facts(
+    cpg: &CodePropertyGraph,
+    function: NodeId,
+    sites: &SiteJoin,
+    uses: &UseJoin,
+) -> Result<RefinedPcg, JoinRefusal> {
+    confirm_source(cpg, sites.unit())?;
+    confirm_source(cpg, uses.unit())?;
+    let source_only = place_capability_graph(cpg, function)?;
+    let (pcg, applied) = refine_with_copy_facts(source_only, |operand| {
+        sites.relation_at(operand) == Some(SiteRelation::Copy) || uses.copy_at(operand)
+    });
+    Ok(RefinedPcg::from_parts(uses.unit().clone(), pcg, applied))
+}
+
+/// `borrow_check` over the graph refined by whole-local and field Copy facts.
+pub fn borrow_check_with_all_facts(
+    cpg: &CodePropertyGraph,
+    function: NodeId,
+    sites: &SiteJoin,
+    uses: &UseJoin,
+) -> Result<RefinedBorrowReport, JoinRefusal> {
+    let refined = place_capability_graph_with_all_facts(cpg, function, sites, uses)?;
+    let violations = borrow_check_from_pcg(cpg, function, refined.pcg());
+    Ok(RefinedBorrowReport::from_parts(refined, violations))
+}

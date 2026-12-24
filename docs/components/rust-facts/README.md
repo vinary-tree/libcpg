@@ -187,6 +187,78 @@ On the fixture the summaries are: `helper` has no call and can unwind;
 `branchy` has one declared call and twelve blocks; `calls_through` has one
 indirect call.
 
+## Field uses and borrows
+
+The site facts describe a use of a whole local. Two things they do not
+describe matter to ownership reasoning:
+
+- **A use through a field path.** In `let count = pair.left;` the compiler
+  copies one field and `pair` stays usable. Syntax cannot tell that from a
+  move, so the syntactic graph records a move of `pair`.
+- **A borrow.** `&text` and `&mut text` are visible in syntax, but the
+  borrow a method call takes of its receiver (`text.len()`,
+  `items.push(1)`) is not.
+
+The driver's third profile, `--publish-use`, records both as **place-use
+facts**: the byte range of the expression, the **access** (Copy, Move,
+shared borrow, mutable borrow, or the **two-phase mutable borrow** of a
+`&mut self` receiver), and the **path** from the local to the place (field
+indices and dereferences).
+
+| Step | Function | Result |
+|---|---|---|
+| Ingest | `ingest_published_uses` | `RustUseFacts`, refused like the other profiles |
+| Join | `join_place_uses` | `UseJoin`: each fact paired with the graph relation whose expression has exactly the same byte range, once on each side |
+| Refine | `borrow_check_with_all_facts`, `place_capability_graph_with_all_facts` | the syntactic result with a move removed where the compiler copied a whole local or a field |
+
+A place-use file extends a site file, so `ingest_published` reads the
+whole-local rows from the same file.
+
+### What is paired with what
+
+| Compiler fact | Graph relation | Extra condition |
+|---|---|---|
+| Copy or Move through fields only | a syntactic move | the expression text is the local followed by exactly as many field names as the path has steps |
+| shared borrow | a `&x` expression | |
+| mutable borrow | a `&mut x` expression | |
+| shared or two-phase borrow of a whole local whose text is an identifier | none | reported by `implicit_borrows()` as a receiver borrow |
+
+The extra condition on transfers is what keeps the refinement sound. A
+compiler row for `make(a).0` is a Copy through a field of a temporary; it has
+the byte range of an expression but says nothing about `a`. Because that
+text is not a local followed by field names, it is never paired. Facts that
+pair with nothing (compiler temporaries, reborrows through a reference) are
+listed by `compiler_only()`.
+
+### What changes
+
+```rust
+pub struct Pair {
+    pub left: u32,
+    pub right: String,
+}
+
+pub fn field_copy_then_reuse(pair: Pair) -> usize {
+    let count = pair.left;  // syntax: a move of `pair`
+    let text = pair.right;  // syntax: use of `pair` after that move
+    count as usize + text.len()
+}
+```
+
+`borrow_check` reports one qualified use-after-move here.
+`borrow_check_with_all_facts` reports none: the matched fact says
+`pair.left` was copied, so the first move is removed. In `field_move`, where
+the compiler moved the field, the move relation is unchanged.
+
+### What does not change
+
+A Move fact for a field changes nothing: telling a move of one field from a
+move of the whole value needs path-aware reasoning the syntactic graph does
+not have. Borrow facts change no finding either. A file the driver accepts
+has already passed the compiler's borrow checker, and these rows carry no
+borrow lifetimes; they are exposed for callers (`access_at`,
+`implicit_borrows`) and labelled with their compilation.
+
 ## Holding facts for many files
 
 A caller that analyses many files keeps one `FactStore`. It has two indexes,
@@ -307,6 +379,9 @@ written statement of the invariant.
 | [`RustFactsPcgRefinement.v`](../../../formal/rocq/RustFactsPcgRefinement.v) | P0–P5: only removals, each removal justified by a Copy fact, identity without Copy facts, surviving moves keep their issue, borrows untouched | `src/rustfacts/refine_tests.rs` |
 | [`RustFactsControlSummary.v`](../../../formal/rocq/RustFactsControlSummary.v) | K0–K5: exact counts, the no-unwind claim is sound and complete, call classes partition the terminators, order independence, no summary for an unmatched function | `src/rustfacts/control_tests.rs` |
 | [`RustFactsStore.v`](../../../formal/rocq/RustFactsStore.v) | S0–S5: a lookup returns exactly the inserted compilations of the queried text, insertion is idempotent and order-independent, unknown text finds nothing, entries are distinct | `src/rustfacts/store_tests.rs` |
+| [`RustFactsUseWire.v`](../../../formal/rocq/RustFactsUseWire.v) | W0–W5: the place-use row layout and acceptance rule | `rust-facts/wire/tests/uses.rs` |
+| [`RustFactsPlaceUse.v`](../../../formal/rocq/RustFactsPlaceUse.v) | U0–U5: the driver's admission rule and per-body count | `rust-facts/driver/tests/place_use.rs` |
+| [`RustFactsUseJoin.v`](../../../formal/rocq/RustFactsUseJoin.v) | T0–T5: admission, the field-path pairing condition, one-to-one pairing, only a matched field Copy marks an operand copied, other text matches nothing | `src/rustfacts/uses_tests.rs` |
 
 End-to-end tests ingest a fact file published by the real pinned driver
 (`tests/fixtures/rust-facts/`), join it to the parser-built graph, and check
