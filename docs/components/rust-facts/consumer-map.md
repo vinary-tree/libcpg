@@ -33,9 +33,9 @@ libcpg item, so the map cannot drift from the code silently.
 | `analyze_missing_authz` | trait resolution | available (`rustfacts::join_call_resolutions`) | an authorization check behind a trait method stops being unresolved |
 | `analyze_resource_leaks` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | a leak finding on a value dropped on every path is refuted |
 | `check_typestate` | drop and storage | available (`rustfacts::join_variable_lifetimes`) | end-of-life transitions use compiler drop points |
-| `communication_deadlocks` | trait resolution, drop and storage | available (`rustfacts::join_call_resolutions`, `rustfacts::join_variable_lifetimes`) | a user method named `lock` is not a lock; a guard ends at its drop point |
-| `may_happen_in_parallel` | coroutine: suspension points | available (`rustfacts::join_suspensions`) | suspension points come from compiler yield terminators, attached to their await nodes |
-| `atomicity_candidates` | coroutine, drop and storage, loans | available (`rustfacts::join_stored_variables`, `rustfacts::variables_in_scope_across_suspensions`) | the variables an await keeps come from the compiler's layout of the async body; a reference kept across an await is flagged on its loan; the in-scope list remains as an upper bound, with whether each variable needs dropping |
+| `communication_deadlocks` | trait resolution, drop and storage | negative: reports nothing on Rust | none today; see [Analyses with nothing to refine on Rust](#analyses-with-nothing-to-refine-on-rust) |
+| `may_happen_in_parallel` | coroutine: suspension points | negative: reports nothing on Rust | none today; see the same section |
+| `atomicity_candidates` | coroutine, drop and storage, loans | negative: reports nothing on Rust | none today; see the same section. The facts themselves are joined (`rustfacts::join_stored_variables`, `rustfacts::variables_in_scope_across_suspensions`) |
 
 "Facts available" means libcpg ingests and joins the facts, and a caller can
 read them next to the analysis result, but the analysis itself does not yet
@@ -58,6 +58,73 @@ prove:
    changes nothing.
 6. **Nothing is written back.** A refined result is tagged with its
    compilation and is not stored in the graph.
+
+## Analyses with nothing to refine on Rust
+
+Three concurrency analyses were listed earlier as consumers of call
+resolution and suspension facts: `communication_deadlocks`,
+`may_happen_in_parallel` and `atomicity_candidates`. They are recorded as
+**negative**, because on a graph built from Rust source they report
+nothing at all, so there is no finding for a compiler fact to remove.
+
+The cause is in how these analyses find their inputs. They do not look at
+names. They read two labels on graph nodes: a **lock label** (this call
+acquires or releases a lock) and a **message label** (this node sends,
+receives or spawns). Only the Rholang frontend sets message labels, and no
+frontend sets lock labels; design record
+[0037](../../design/0037-typed-deadlock-witnesses.md) rejects labelling
+locks by name and leaves it to an adapter that knows the API. The test
+`the_concurrency_analyses_report_nothing_on_rust` builds a Rust file with
+a real lock-order inversion, a spawned thread and a lock taken in an async
+body, and all three analyses return an empty result.
+
+Two consequences:
+
+- A user method merely named `lock` cannot produce a false lock-order
+  edge, so there is no such false positive to remove.
+- The real inversion in that file is not reported either. That is a gap
+  in the Rust frontend, not in the facts.
+
+What the facts offer an adapter that sets those labels:
+
+| Need of the adapter | Fact that answers it |
+|---|---|
+| is this `lock` call a user method written in this file | `ResolutionJoin`: the call's target is a node of the file |
+| do two calls reach the same definition | equal resolved definition hashes |
+| where does a guard's life end | the variable's drop points (`join_variable_lifetimes`) |
+| where can an async body be interleaved | suspension points (`join_suspensions`) |
+
+One limit applies to the first row. A fact identifies a definition by a
+hash and by whether it is written in the file. It carries no name or
+path, so it cannot say that a definition outside the file is
+`std::sync::Mutex::lock`.
+
+## Recursive queries over a pushdown system
+
+A planned consumer was to pass compiler-resolved calls to a weighted
+pushdown system (WPDS), a model of a program with a call stack in which
+reachability is computed by saturating an automaton over stack contents
+(Reps, Schwoon, Jha and Melski, 2005,
+[doi:10.1016/j.scico.2005.02.009](https://doi.org/10.1016/j.scico.2005.02.009)).
+This is recorded as a negative result: there is no such interface to
+consume the facts.
+
+- libcpg contains no pushdown-system code. Its "pushdown" traversals in
+  the builders are explicit-stack walks of a syntax tree.
+- libcpg depends on `lling-llang` only for weighted transducer
+  composition (`src/analysis/approximate_wfst.rs`), behind the
+  `approximate-matching` feature.
+- At the pinned `lling-llang` revision, the `pushdown` module is a
+  weighted pushdown automaton that recognises an input string
+  (`VectorPda`, `PdaDecoder`). It has no saturation procedure and no
+  automaton over stack contents.
+
+What exists instead is the exact call graph of one file:
+`RustUseFacts::callee_body` gives, for each call the compiler resolved to
+a function written in the file, the body it enters
+([the call graph of one file](README.md#the-call-graph-of-one-file)).
+Recursion among those functions is the strongly connected components of
+that graph, which needs no pushdown system.
 
 ## Families the driver does not produce yet
 

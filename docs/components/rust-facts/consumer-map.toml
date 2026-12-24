@@ -4,7 +4,7 @@
 #   "implemented"   the refinement exists and is tested
 #   "available"     the facts are ingested and joined; the analysis does not consume them yet
 #   "needs-family"  the facts are not produced by the driver yet
-#   "negative"      no fact the compiler exposes changes this analysis; see reason
+#   "negative"      no compiler fact changes this analysis today; see reason
 #
 # `api` names a public libcpg item; a test checks that every name resolves.
 
@@ -74,20 +74,23 @@ change = "end-of-life transitions come from compiler drop points instead of lexi
 [[consumer]]
 api = "communication_deadlocks"
 facts = "trait resolution plus drop and storage"
-status = "available"
+status = "negative"
 entry = "rustfacts::join_call_resolutions"
-change = "a user method merely named `lock` no longer forms a lock-order edge; guard lifetime ends at the compiler's drop point"
+change = "none today"
+reason = "no Rust frontend sets the lock and spawn labels this analysis reads, so it reports nothing on a Rust graph and there is no finding to refute (test the_concurrency_analyses_report_nothing_on_rust); the joined facts are the input a labelling adapter would need"
 
 [[consumer]]
 api = "may_happen_in_parallel"
 facts = "coroutine: suspension points"
-status = "available"
+status = "negative"
 entry = "rustfacts::join_suspensions"
-change = "suspension points of async functions come from the compiler's yield terminators"
+change = "none today"
+reason = "no Rust frontend sets the lock and spawn labels this analysis reads, so it reports nothing on a Rust graph and there is no finding to refute (test the_concurrency_analyses_report_nothing_on_rust); the joined facts are the input a labelling adapter would need"
 
 [[consumer]]
 api = "atomicity_candidates"
 facts = "coroutine plus drop and storage; loans"
-status = "available"
+status = "negative"
 entry = "rustfacts::join_stored_variables"
-change = "the variables each await keeps come from the compiler's layout of the async body, and a reference kept across an await is flagged on its loan; variables_in_scope_across_suspensions remains as an upper bound with whether each variable needs dropping"
+change = "none today"
+reason = "no Rust frontend sets the lock and spawn labels this analysis reads, so it reports nothing on a Rust graph and there is no finding to refute (test the_concurrency_analyses_report_nothing_on_rust); the joined facts are the input a labelling adapter would need"

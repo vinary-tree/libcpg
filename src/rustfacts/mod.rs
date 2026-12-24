@@ -98,6 +98,8 @@ pub use uses::{
 #[cfg(test)]
 mod closures_tests;
 #[cfg(test)]
+mod consumers_tests;
+#[cfg(test)]
 mod control_tests;
 #[cfg(test)]
 mod join_tests;
