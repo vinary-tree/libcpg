@@ -4,6 +4,7 @@
 
 use super::{
     BuildSpec, DriverError, PinnedCompiler, SourceSnapshot, prepare_control, prepare_structural,
+    prepare_uses,
 };
 use crate::{IncompleteReason, StructuralOutcome};
 use libcpg_rust_fact_wire::receipt::{
@@ -35,11 +36,13 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 const STAGE_PREFIX: &str = ".libcpg-rf-stage-";
 const FINAL_SUFFIX: &str = ".complete";
 const CONTROL_FINAL_SUFFIX: &str = ".control.complete";
+const USE_FINAL_SUFFIX: &str = ".use.complete";
 
 #[derive(Clone, Copy)]
 enum WireProfile {
     FirstSite,
     Control,
+    Use,
 }
 
 impl WireProfile {
@@ -47,6 +50,7 @@ impl WireProfile {
         match self {
             Self::FirstSite => FINAL_SUFFIX,
             Self::Control => CONTROL_FINAL_SUFFIX,
+            Self::Use => USE_FINAL_SUFFIX,
         }
     }
 
@@ -54,6 +58,7 @@ impl WireProfile {
         match self {
             Self::FirstSite => ReceiptProfile::FirstSite,
             Self::Control => ReceiptProfile::Control,
+            Self::Use => ReceiptProfile::Use,
         }
     }
 
@@ -61,6 +66,7 @@ impl WireProfile {
         match self {
             Self::FirstSite => "--worker",
             Self::Control => "--worker-control",
+            Self::Use => "--worker-use",
         }
     }
 }
@@ -784,6 +790,20 @@ fn check_canonical_first_site_wire(
     Ok(())
 }
 
+fn check_canonical_use_wire(wire: &[u8], trusted: &TrustedSource) -> Result<(), PublicationReason> {
+    let limits = libcpg_rust_fact_wire::uses::UseLimits::local_test();
+    let artifact =
+        libcpg_rust_fact_wire::uses::decode(wire, std::slice::from_ref(trusted), &limits)
+            .map_err(|_| PublicationReason::SourceMismatch)?;
+    let canonical =
+        libcpg_rust_fact_wire::uses::encode(&artifact, std::slice::from_ref(trusted), &limits)
+            .map_err(|_| PublicationReason::WireInvalid)?;
+    if canonical != wire || artifact.base.sources.len() != 1 {
+        return Err(PublicationReason::WireInvalid);
+    }
+    Ok(())
+}
+
 fn check_canonical_control_wire(
     wire: &[u8],
     trusted: &TrustedSource,
@@ -809,6 +829,7 @@ fn check_wire(
     match profile {
         WireProfile::FirstSite => check_canonical_first_site_wire(wire, trusted),
         WireProfile::Control => check_canonical_control_wire(wire, trusted),
+        WireProfile::Use => check_canonical_use_wire(wire, trusted),
     }
 }
 
@@ -836,6 +857,16 @@ pub fn verify_control_published(
     expected_worker_sha256: [u8; 32],
 ) -> Result<PublishedArtifact, PublicationReason> {
     verify_for_profile(path, trusted, expected_worker_sha256, WireProfile::Control)
+}
+
+/// Verify a place-use receipt with independent source and worker identity.
+/// This check does not itself grant producer or deployment authority.
+pub fn verify_use_published(
+    path: &Path,
+    trusted: &TrustedSource,
+    expected_worker_sha256: [u8; 32],
+) -> Result<PublishedArtifact, PublicationReason> {
+    verify_for_profile(path, trusted, expected_worker_sha256, WireProfile::Use)
 }
 
 fn verify_for_profile(
@@ -1072,6 +1103,23 @@ pub fn supervise_control_publication(
     )
 }
 
+/// Publish a place-use artifact (uses through a path, and borrows) through
+/// the same fixed service and full compiler terminal gate.
+pub fn supervise_use_publication(
+    source_path: &Path,
+    output_dir: &Path,
+    cancelled: &CancellationToken,
+    timeout: Duration,
+) -> PublicationOutcome {
+    supervise_for_profile(
+        source_path,
+        output_dir,
+        cancelled,
+        timeout,
+        WireProfile::Use,
+    )
+}
+
 fn supervise_for_profile(
     source_path: &Path,
     output_dir: &Path,
@@ -1143,6 +1191,11 @@ pub fn worker_main_control(source_path: &Path) -> i32 {
     worker_for_profile(source_path, WireProfile::Control)
 }
 
+/// Provisional place-use worker entrypoint; the supervisor alone can publish it.
+pub fn worker_main_use(source_path: &Path) -> i32 {
+    worker_for_profile(source_path, WireProfile::Use)
+}
+
 fn worker_for_profile(source_path: &Path, profile: WireProfile) -> i32 {
     if !service_profile_present() {
         return 2;
@@ -1154,6 +1207,7 @@ fn worker_for_profile(source_path: &Path, profile: WireProfile) -> i32 {
     .and_then(|snapshot| match profile {
         WireProfile::FirstSite => prepare_structural(snapshot),
         WireProfile::Control => prepare_control(snapshot),
+        WireProfile::Use => prepare_uses(snapshot),
     });
     let frame = match result {
         Ok(StructuralOutcome::Candidate(candidate)) => worker_frame(1, candidate.bytes()),

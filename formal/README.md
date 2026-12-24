@@ -95,6 +95,15 @@ distinct keys and a repeated key is refused (W2); every ledger of an accepted
 file closes and every body has one (W3); acceptance ignores row order (W4);
 and a minor-0 file or a file with no ledgers is not a use file (W5).
 
+[`RustFactsPlaceUse.v`](rocq/RustFactsPlaceUse.v) models the driver's
+admission rule for place-use rows. A row is emitted exactly when the access
+is source-level, the path is supported and at most eight steps, and the span
+is written in the admitted source (U0); a Copy or Move of a whole local is
+never a place-use row, which keeps this profile disjoint from the site
+profile (U1); a compiler-made access (U2) and an unsupported or over-long
+path (U3) are never emitted; after any scan visited = emitted + excluded
+(U4) and the emitted count is the number of admitted candidates (U5).
+
 [`RustFactsFirstSite.tla`](tla/RustFactsFirstSite.tla) checks a finite
 three-site scan for partition, supported-only rows, provisional-state
 exclusion, exact ledger/row completion, and failure exclusion. The

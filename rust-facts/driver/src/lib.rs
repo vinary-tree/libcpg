@@ -11,12 +11,17 @@ extern crate rustc_middle;
 extern crate rustc_span;
 
 mod control;
+mod place_use;
 mod publication;
 mod structural;
+pub use place_use::{
+    PathStep, PlaceUsePredicate, UseAccess, classify_place_use, count_candidate, wire_path,
+};
 pub use publication::{
     CancellationToken, PublicationObservation, PublicationOutcome, PublicationReason,
     PublishedArtifact, may_publish, supervise_control_publication, supervise_publication,
-    verify_control_published, verify_published, worker_main, worker_main_control,
+    supervise_use_publication, verify_control_published, verify_published, verify_use_published,
+    worker_main, worker_main_control, worker_main_use,
 };
 pub use structural::{
     BodyInventory, IncompleteReason, StructuralCandidate, StructuralOutcome, UseObservation,
@@ -529,6 +534,7 @@ struct SourceCallbacks {
     effective_cfg: Vec<(String, Option<String>)>,
     scan_structural: bool,
     scan_control: bool,
+    scan_uses: bool,
     inventory: Option<structural::Inventory>,
     inventory_error: Option<DriverError>,
 }
@@ -597,7 +603,7 @@ impl Callbacks for SourceCallbacks {
                 self.inventory_error = Some(DriverError::SourceMapMismatch);
                 return Compilation::Stop;
             }
-            match structural::scan(tcx, &self.snapshot, self.scan_control) {
+            match structural::scan(tcx, &self.snapshot, self.scan_control, self.scan_uses) {
                 Ok(inventory) => {
                     #[cfg(test)]
                     {
@@ -726,19 +732,25 @@ fn check_compiler_identity() -> Result<(), DriverError> {
 /// Run full compilation from the owned source. The returned record is
 /// prepared source context, not a fact table and not a publication receipt.
 pub fn prepare(snapshot: SourceSnapshot) -> Result<PreparedCompilation, DriverError> {
-    prepare_internal(snapshot, false, false).map(|(prepared, _)| prepared)
+    prepare_internal(snapshot, false, false, false).map(|(prepared, _)| prepared)
 }
 
 /// Run the same admitted full compiler path with a bounded provisional Built
 /// MIR inventory. No candidate is issued for a failed full compilation.
 pub fn prepare_structural(snapshot: SourceSnapshot) -> Result<StructuralOutcome, DriverError> {
-    prepare_facts(snapshot, false)
+    prepare_facts(snapshot, false, false)
 }
 
 /// Produce a provisional complete-v2 control candidate through the same
 /// pinned compiler callback and full-exit gate as the v1 first-site path.
 pub fn prepare_control(snapshot: SourceSnapshot) -> Result<StructuralOutcome, DriverError> {
-    prepare_facts(snapshot, true)
+    prepare_facts(snapshot, true, false)
+}
+
+/// Produce a provisional place-use candidate (uses through a path, and
+/// borrows) through the same pinned compiler callback and full-exit gate.
+pub fn prepare_uses(snapshot: SourceSnapshot) -> Result<StructuralOutcome, DriverError> {
+    prepare_facts(snapshot, false, true)
 }
 
 /// The closed compiler-argv grammar is shared by both producer modes. In
@@ -776,6 +788,7 @@ fn compiler_argv(
 fn prepare_facts(
     snapshot: SourceSnapshot,
     scan_control: bool,
+    scan_uses: bool,
 ) -> Result<StructuralOutcome, DriverError> {
     let declared_environment = match structural::sanitized_environment() {
         Ok(environment) => environment,
@@ -786,7 +799,7 @@ fn prepare_facts(
             });
         }
     };
-    match prepare_internal(snapshot, true, scan_control) {
+    match prepare_internal(snapshot, true, scan_control, scan_uses) {
         Ok((prepared, Some(inventory))) => {
             if scan_control {
                 structural::candidate_control(prepared, inventory, &declared_environment)
@@ -807,6 +820,7 @@ fn prepare_internal(
     snapshot: SourceSnapshot,
     scan_structural: bool,
     scan_control: bool,
+    scan_uses: bool,
 ) -> Result<(PreparedCompilation, Option<structural::Inventory>), DriverError> {
     snapshot.spec.validate()?;
     check_compiler_identity()?;
@@ -836,6 +850,7 @@ fn prepare_internal(
         effective_cfg: Vec::new(),
         scan_structural,
         scan_control,
+        scan_uses,
         inventory: None,
         inventory_error: None,
     };

@@ -238,3 +238,26 @@ fn prepare_one(path: PathBuf) -> Result<[u8; 32], Box<dyn std::error::Error>> {
 ```
 
 `prepare_structural` is the bounded, in-memory Built-MIR first-site extension; `prepare` remains the source-authority-only API. `supervise_publication` adds the producer receipt and terminal visibility gate, and `verify_published` validates a published receipt against independently supplied trusted source bytes and the expected worker hash. The wire codec consumes trusted bytes but does not authenticate their origin by itself. A consumer must still negotiate the exact supported profile and must not infer borrow-checker, projection, macro-context, or cross-version authority from these SITE rows.
+
+## Place-use profile
+
+`--publish-use SOURCE.rs PRIVATE_OUTPUT_DIR` publishes `<unit>.use.complete`:
+the site rows plus one row for every use of a place through a field or
+dereference path and for every source-level borrow (shared, mutable,
+two-phase mutable). The row layout is in
+[`../wire/docs/use-v1.md`](../wire/docs/use-v1.md).
+
+The scanner looks at each Built-MIR assignment whose right side is a Copy or
+Move of a projected place, a borrow, or a raw pointer creation. Each such
+candidate is counted as visited and then as emitted or excluded, per body.
+Excluded and still counted: indexing, slicing and enum-variant steps, paths
+longer than eight steps, raw pointers, compiler-made borrows, closure
+captures, and anything whose span is not written in the admitted source
+file. A Copy or Move of a whole local is not a candidate here; the site
+profile owns it.
+
+The admission rule is `classify_place_use` in `src/place_use.rs`, modelled in
+`formal/rocq/RustFactsPlaceUse.v` (U0 to U5) and tested in
+`tests/place_use.rs`, which also pins what the compiler reports for
+`tests/fixtures/place_use.rs` (14 rows, including the two-phase borrow of a
+`push` receiver and the reborrow behind `view.len()`).

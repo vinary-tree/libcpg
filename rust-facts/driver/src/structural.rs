@@ -4,16 +4,22 @@
 //! attestation remain a separate boundary.
 
 use super::control::{ControlClosure, ControlRows};
+use super::place_use::{
+    PathStep, PlaceUsePredicate, UseAccess, UseRows, classify_place_use, count_candidate, wire_path,
+};
 use super::{
     DriverError, FirstSiteObservations, PINNED_DRIVER_SHA256, PINNED_LLVM_SHA256,
     PINNED_RUSTC_SHA256, PINNED_SYSROOT, PINNED_VERSION, PreparedCompilation, SOURCE_CAP,
     SiteOperand, SitePredicate, SourceSnapshot, classify_first_site, complete_first_site,
 };
+use libcpg_rust_fact_wire::uses::{PlaceUse, UseArtifact, UseLedger, UseLimits};
 use libcpg_rust_fact_wire::{
     Artifact, Body, Input, Ledger, Limits, Site, Source, TrustedSource, encode,
     source_manifest_for_one,
 };
-use rustc_middle::mir::{Operand, Rvalue, StatementKind};
+use rustc_middle::mir::{
+    BorrowKind, MutBorrowKind, Operand, Place, ProjectionElem, Rvalue, StatementKind,
+};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::FileName;
 use sha2::{Digest, Sha256};
@@ -65,6 +71,7 @@ pub(crate) struct Inventory {
     pub eligible_sites: u64,
     pub observed_uses: usize,
     pub control: Option<ControlRows>,
+    pub uses: Option<UseRows>,
 }
 
 /// A canonical, fully compiled direct-local Copy/Move *candidate*, not a published or
@@ -132,6 +139,7 @@ pub(crate) fn scan(
     tcx: TyCtxt<'_>,
     snapshot: &SourceSnapshot,
     with_control: bool,
+    with_uses: bool,
 ) -> Result<Inventory, DriverError> {
     let mut owners = Vec::new();
     for owner in tcx.hir_body_owners() {
@@ -147,6 +155,8 @@ pub(crate) fn scan(
     let mut total_uses = 0usize;
     let mut total_eligible = 0u64;
     let mut control = with_control.then(ControlRows::default);
+    let mut uses = with_uses.then(UseRows::default);
+    let mut total_place_uses = 0usize;
     for owner in owners {
         if !tcx.is_mir_available(owner.to_def_id()) {
             return Err(DriverError::UnsupportedMode);
@@ -173,6 +183,17 @@ pub(crate) fn scan(
             visited_statements: 0,
             uses: Vec::new(),
         };
+        if let Some(rows) = &mut uses {
+            rows.ledgers
+                .try_reserve(1)
+                .map_err(|_| DriverError::ResourceLimit)?;
+            rows.ledgers.push(UseLedger {
+                body: body_id,
+                visited: 0,
+                emitted: 0,
+                excluded: 0,
+            });
+        }
         let mir = tcx.mir_built(owner).borrow();
         for (block_id, block) in mir.basic_blocks.iter_enumerated() {
             total_blocks = checked_next(total_blocks, BLOCK_CAP)?;
@@ -187,6 +208,45 @@ pub(crate) fn scan(
                 let StatementKind::Assign(assignment) = &statement.kind else {
                     continue;
                 };
+                if let Some(rows) = &mut uses {
+                    // A use through a path, or a borrow, is a place-use
+                    // candidate. A transfer of a whole local is not: the
+                    // site scan below owns it.
+                    let candidate = match &assignment.1 {
+                        Rvalue::Use(Operand::Copy(place), _) if !place.projection.is_empty() => {
+                            Some((UseAccess::Copy, place))
+                        }
+                        Rvalue::Use(Operand::Move(place), _) if !place.projection.is_empty() => {
+                            Some((UseAccess::Move, place))
+                        }
+                        Rvalue::Ref(_, kind, place) => Some((borrow_access(*kind), place)),
+                        Rvalue::RawPtr(_, place) => Some((UseAccess::Unsupported, place)),
+                        _ => None,
+                    };
+                    if let Some((access, place)) = candidate {
+                        total_place_uses = checked_next(total_place_uses, OBSERVED_USE_CAP)?;
+                        let row = place_use_row(
+                            tcx,
+                            snapshot,
+                            statement.source_info.span,
+                            access,
+                            place,
+                            (body_id, basic_block, statement_index),
+                        )?;
+                        let ledger = rows
+                            .ledgers
+                            .last_mut()
+                            .ok_or(DriverError::StructuralEncoding)?;
+                        *ledger = count_candidate(*ledger, row.is_some())
+                            .ok_or(DriverError::ResourceLimit)?;
+                        if let Some(row) = row {
+                            rows.rows
+                                .try_reserve(1)
+                                .map_err(|_| DriverError::ResourceLimit)?;
+                            rows.rows.push(row);
+                        }
+                    }
+                }
                 let (_, Rvalue::Use(operand, _)) = &**assignment else {
                     continue;
                 };
@@ -247,7 +307,75 @@ pub(crate) fn scan(
         eligible_sites: total_eligible,
         observed_uses: total_uses,
         control,
+        uses,
     })
+}
+
+/// The source-level access of a borrow, or `Unsupported` for a borrow the
+/// compiler creates for its own purposes.
+fn borrow_access(kind: BorrowKind) -> UseAccess {
+    match kind {
+        BorrowKind::Shared => UseAccess::SharedBorrow,
+        BorrowKind::Mut {
+            kind: MutBorrowKind::Default,
+        } => UseAccess::MutBorrow,
+        BorrowKind::Mut {
+            kind: MutBorrowKind::TwoPhaseBorrow,
+        } => UseAccess::TwoPhaseMutBorrow,
+        BorrowKind::Fake(_)
+        | BorrowKind::Mut {
+            kind: MutBorrowKind::ClosureCapture,
+        } => UseAccess::Unsupported,
+    }
+}
+
+/// Builds the wire row for one place-use candidate, or `None` when the
+/// admission rule excludes it.
+fn place_use_row<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    snapshot: &SourceSnapshot,
+    span: rustc_span::Span,
+    access: UseAccess,
+    place: &Place<'tcx>,
+    (body, basic_block, statement_index): (u32, u32, usize),
+) -> Result<Option<PlaceUse>, DriverError> {
+    let mut steps = Vec::new();
+    steps
+        .try_reserve_exact(place.projection.len())
+        .map_err(|_| DriverError::ResourceLimit)?;
+    for element in place.projection {
+        steps.push(match element {
+            ProjectionElem::Field(field, _) => PathStep::Field(field.as_u32()),
+            ProjectionElem::Deref => PathStep::Deref,
+            _ => PathStep::Other,
+        });
+    }
+    let (path_supported, path) = wire_path(&steps);
+    let source_range = local_source_range(tcx, snapshot, span);
+    let code = classify_place_use(PlaceUsePredicate {
+        access,
+        path_supported,
+        path_len: steps.len(),
+        root_span: !span.is_dummy() && span.ctxt().is_root(),
+        span_bounded: source_range.is_some_and(|(start, end)| start < end),
+    });
+    let (Some(access), Some(path), Some((start_byte, end_byte))) = (code, path, source_range)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PlaceUse {
+        body,
+        basic_block,
+        statement_index: u32::try_from(statement_index).map_err(|_| DriverError::ResourceLimit)?,
+        operand_index: 0,
+        base_local: place.local.as_u32(),
+        source_id: 0,
+        start_byte,
+        end_byte,
+        access,
+        path_len: u8::try_from(steps.len()).map_err(|_| DriverError::ResourceLimit)?,
+        path,
+    }))
 }
 
 fn digest_from_hex(hex: &str) -> Result<Vec<u8>, DriverError> {
@@ -466,6 +594,26 @@ pub(crate) fn candidate_control(
     candidate_for_profile::<true>(prepared, inventory, expected_environment)
 }
 
+/// Encodes a place-use candidate. Kept out of line so that its locals do not
+/// enlarge the frame of the site and control paths, which are qualified on a
+/// 64 KiB stack.
+#[inline(never)]
+fn encode_place_uses(
+    base: Artifact,
+    rows: UseRows,
+    trusted: TrustedSource,
+) -> Result<Vec<u8>, libcpg_rust_fact_wire::Error> {
+    libcpg_rust_fact_wire::uses::encode(
+        &UseArtifact {
+            base,
+            uses: rows.rows,
+            ledgers: rows.ledgers,
+        },
+        &[trusted],
+        &UseLimits::local_test(),
+    )
+}
+
 fn candidate_for_profile<const CONTROL: bool>(
     prepared: PreparedCompilation,
     mut inventory: Inventory,
@@ -629,6 +777,8 @@ fn candidate_for_profile<const CONTROL: bool>(
             &[trusted],
             &super::control::limits(),
         )
+    } else if let Some(rows) = inventory.uses.take() {
+        encode_place_uses(artifact, rows, trusted)
     } else {
         encode(&artifact, &[trusted], &Limits::local_test())
     }
@@ -895,6 +1045,7 @@ mod tests {
             eligible_sites: OBSERVED_USE_CAP as u64,
             observed_uses: OBSERVED_USE_CAP,
             control: None,
+            uses: None,
         };
         std::thread::Builder::new()
             .stack_size(64 * 1024)

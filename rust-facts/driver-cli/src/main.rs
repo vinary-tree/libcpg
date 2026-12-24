@@ -6,7 +6,7 @@ extern crate rustc_driver;
 
 use libcpg_rust_fact_driver::{
     CancellationToken, PublicationOutcome, supervise_control_publication, supervise_publication,
-    worker_main, worker_main_control,
+    supervise_use_publication, worker_main, worker_main_control, worker_main_use,
 };
 use std::ffi::OsStr;
 use std::path::Path;
@@ -24,6 +24,18 @@ fn main() {
         [_, mode, source] if mode == OsStr::new("--worker") => worker_main(Path::new(source)),
         [_, mode, source] if mode == OsStr::new("--worker-control") => {
             worker_main_control(Path::new(source))
+        }
+        [_, mode, source] if mode == OsStr::new("--worker-use") => {
+            worker_main_use(Path::new(source))
+        }
+        [_, mode, source, output] if mode == OsStr::new("--publish-use") => {
+            install_cancel_handlers();
+            report(supervise_use_publication(
+                Path::new(source),
+                Path::new(output),
+                &CANCELLED,
+                Duration::from_secs(300),
+            ))
         }
         [_, mode, source, output] if mode == OsStr::new("--publish") => publish(
             Path::new(source),
@@ -56,7 +68,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: libcpg-rust-fact-driver (--publish|--publish-control) SOURCE.rs PRIVATE_OUTPUT_DIR [--timeout-ms 1..300000]"
+                "usage: libcpg-rust-fact-driver (--publish|--publish-control|--publish-use) SOURCE.rs PRIVATE_OUTPUT_DIR [--timeout-ms 1..300000]"
             );
             2
         }
@@ -64,7 +76,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn publish(source: &Path, output: &Path, timeout: Duration, control: bool) -> i32 {
+fn install_cancel_handlers() {
     // SAFETY: request_cancel is an extern C handler that only stores
     // one lock-free atomic flag; no allocation or I/O occurs in it.
     unsafe {
@@ -77,11 +89,18 @@ fn publish(source: &Path, output: &Path, timeout: Duration, control: bool) -> i3
             request_cancel as *const () as libc::sighandler_t,
         );
     }
-    let outcome = if control {
+}
+
+fn publish(source: &Path, output: &Path, timeout: Duration, control: bool) -> i32 {
+    install_cancel_handlers();
+    report(if control {
         supervise_control_publication(source, output, &CANCELLED, timeout)
     } else {
         supervise_publication(source, output, &CANCELLED, timeout)
-    };
+    })
+}
+
+fn report(outcome: PublicationOutcome) -> i32 {
     match outcome {
         PublicationOutcome::Complete(artifact) => {
             println!("COMPLETE path={}", artifact.path().display());
