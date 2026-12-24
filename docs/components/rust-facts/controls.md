@@ -132,6 +132,11 @@ the script adjusts for both.
 
 No exactly resolved call has a different name on the two sides.
 
+`--self-test codeql` plants a wrong target: the call `double(..)`, which
+the facts resolve to `double`, is given the name `side`, another
+function of the fixture. CodeQL answers `double`, the row is classed
+`disagreement`, and the self-test passes only then.
+
 ### The authorization refinement, checked by Prusti
 
 [The authorization refinement](README.md#an-authorization-check-reached-through-another-receiver)

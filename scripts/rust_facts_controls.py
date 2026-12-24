@@ -149,6 +149,7 @@ def control_codeql(work, bless):
         print("codeql: SKIPPED (codeql is not installed)")
         return False
     header, rows = read_table("codeql-call-targets.tsv", 6)
+    rows = plant("codeql-call-targets.tsv", rows)
     crate = os.path.join(work, "codeql-crate")
     database = os.path.join(work, "codeql-database")
     for stale in (crate, database):
@@ -311,6 +312,9 @@ def control_prusti(work, bless):
 SELF_TESTS = {
     "rustc": ("rustc-transfers.tsv",
               (lambda libcpg: libcpg[5] == "copy" and "." in libcpg[4], 5, lambda _: "move")),
+    # An exactly resolved call is given another definition's name.
+    "codeql": ("codeql-call-targets.tsv",
+               (lambda libcpg: libcpg[5] == "double", 5, lambda _: "side")),
 }
 
 
