@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ask independent tools to confirm what the Rust compiler facts say.
 
-    rust_facts_controls.py [--bless] [--self-test] [--work DIR] rustc|codeql|prusti|all
+    rust_facts_controls.py [--bless] [--self-test] [--work DIR] rustc|codeql|prusti|miri|all
 
 Each control has a table under tests/fixtures/rust-facts/controls/. Its
 first columns are derived from the committed fact files by the libcpg test
@@ -20,6 +20,9 @@ codeql   compares the name of each exactly resolved call target with
          CodeQL's static call target
 prusti   proves or refutes that the peers' authorization check holds at
          each deletion, and that negating a guard is refuted
+miri     runs the cancellation fixture under Miri, which also checks it
+         for undefined behaviour, and compares what each cancellation
+         dropped with what the facts say
 
 `--self-test` shows that a control can fail. It plants one wrong fact in
 a copy of the table (a copy called a move) and requires the tool to
@@ -308,6 +311,36 @@ def control_prusti(work, bless):
     return settle("prusti-authz.tsv", header, rows, tool, bless) or failed
 
 
+def control_miri(work, bless):
+    probe = run(["cargo", "+nightly", "miri", "--version"])
+    if probe.returncode != 0:
+        print("miri: SKIPPED (no `nightly` toolchain with the miri component)")
+        return False
+    header, rows = read_table("miri-cancellation.tsv", 2)
+    rows = plant("miri-cancellation.tsv", rows)
+    crate = os.path.join(work, "miri-crate")
+    shutil.rmtree(crate, ignore_errors=True)
+    os.makedirs(os.path.join(crate, "src"))
+    shutil.copy(os.path.join(FIXTURES, "cancellation_runtime.rs"),
+                os.path.join(crate, "src", "fixture.rs"))
+    shutil.copy(os.path.join(CONTROLS, "cancellation_runtime_main.rs"),
+                os.path.join(crate, "src", "main.rs"))
+    open(os.path.join(crate, "Cargo.toml"), "w").write(
+        '[package]\nname = "cancellation_runtime_control"\nversion = "0.0.0"\n'
+        'edition = "2021"\n\n[workspace]\n'
+    )
+    result = run(["cargo", "+nightly", "miri", "run", "--offline", "--quiet"], cwd=crate,
+                 env=dict(os.environ, RUSTFLAGS="-Awarnings"))
+    masks = result.stdout.split()
+    if result.returncode != 0 or len(masks) != len(rows):
+        # Miri stops at undefined behaviour with a non-zero status.
+        print("miri: the run failed\n" + result.stderr[-2000:])
+        return True
+    tool = [[mask, "agreement" if mask == libcpg[1] else "disagreement"]
+            for (libcpg, _), mask in zip(rows, masks)]
+    return settle("miri-cancellation.tsv", header, rows, tool, bless)
+
+
 # What each self-test plants: the first row the tool can answer for gets
 # the opposite fact.
 SELF_TESTS = {
@@ -319,6 +352,9 @@ SELF_TESTS = {
     # An unguarded deletion is claimed to have been set aside.
     "prusti": ("prusti-authz.tsv",
                (lambda libcpg: libcpg[0] == "sixth", 1, lambda _: "set_aside")),
+    # A guard given up before the await is claimed to be dropped by it.
+    "miri": ("miri-cancellation.tsv",
+             (lambda libcpg: libcpg[0] == "first_await", 1, lambda _: "111")),
 }
 
 
@@ -351,7 +387,8 @@ def main(arguments):
         work = os.path.abspath(arguments[arguments.index("--work") + 1])
         del arguments[arguments.index("--work"):arguments.index("--work") + 2]
     arguments = [a for a in arguments if a not in ("--bless", "--self-test")]
-    controls = {"rustc": control_rustc, "codeql": control_codeql, "prusti": control_prusti}
+    controls = {"rustc": control_rustc, "codeql": control_codeql, "prusti": control_prusti,
+                "miri": control_miri}
     if len(arguments) != 1 or arguments[0] not in list(controls) + ["all"]:
         print(__doc__, file=sys.stderr)
         return 2

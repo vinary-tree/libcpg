@@ -74,7 +74,7 @@ passing classes.
 | `rustc-transfers` | field and element copies and moves | rustc's borrow checker, 1.97.0-nightly (2026-04-20) | `place_use.rs` | 11 | 7 | 0 | 4 |
 | `codeql-call-targets` | call resolution | CodeQL CLI 2.26.4, `codeql/rust-all` 0.2.20 | `resolution.rs` | 38 | 23 | 15 | 0 |
 | `prusti-authz` | authorization refinement | Prusti 0.2.2 | `authz.rs` | 26 | 23 | 2 | 1 |
-| `runtime-cancellation` | drops at a cancelled await | the fixture, compiled and run | `cancellation_runtime.rs` | 3 runs | 3 | 0 | 0 |
+| `runtime-cancellation` | drops at a cancelled await | the fixture, run by the test and again under Miri (rustc 1.100.0-nightly, 2026-09-02) | `cancellation_runtime.rs` | 3 | 3 | 0 | 0 |
 
 No row of any control is a disagreement.
 
@@ -200,6 +200,20 @@ and reads the counter.
 `scratch` (bit 2) is dropped before the first await in both runs, and is
 not counted: only what the cancellation itself drops is compared.
 
+The same three cancellations are run a second time under **Miri**, an
+interpreter for Rust that also stops at undefined behaviour. The script
+builds a standalone program from the fixture and
+`controls/cancellation_runtime_main.rs`, runs
+`cargo +nightly miri run`, and compares the masks it prints with the
+`miri-cancellation.tsv` table, whose facts column the libcpg test
+derives. Miri reports no undefined behaviour and the same three masks.
+The program is standalone because Miri cannot run libcpg's own test
+binary, which links tree-sitter's C code.
+
+`--self-test miri` claims that the first cancellation also drops
+`scratch` (mask `111`); Miri's run shows `011`, and the row is classed
+`disagreement`.
+
 ## What the controls do not cover
 
 - **Each control is one fixture.** They show the facts are right on
@@ -211,13 +225,15 @@ not counted: only what the cancellation itself drops is compared.
   by the joins' refusal rules.
 - **cargo-geiger** (installed, 0.14.0) counts `unsafe` code. No fact
   family reports unsafety, so there is nothing to compare.
-- **Miri** cannot run the runtime control inside libcpg's test binary,
-  because that binary links tree-sitter's C code, which Miri does not
-  execute. The control runs as an ordinary test instead.
+- **Sanitizers** were not run. The runtime fixture has no `unsafe` code
+  and no threads, so AddressSanitizer and ThreadSanitizer have nothing
+  to observe beyond what Miri already checks.
+- **A run that passes shows no absence.** Miri and the test execute
+  three cancellations of one function.
 - **Pattern bindings and closures** are the rows the tools could not
   answer; they are marked `unsupported` and are not evidence either way.
 - **The tool side is not part of `scripts/verify.sh`.** It needs CodeQL,
-  its Rust pack and Prusti. The facts side and the runtime control are.
+  its Rust pack, Prusti and a nightly toolchain with Miri. The facts side and the runtime control are.
 
 ## Running them
 
@@ -230,7 +246,7 @@ python3 scripts/rust_facts_controls.py --self-test all
 
 # The tool side; a missing tool is reported as SKIPPED:
 python3 scripts/rust_facts_controls.py all
-python3 scripts/rust_facts_controls.py prusti      # or rustc, codeql
+python3 scripts/rust_facts_controls.py prusti      # or rustc, codeql, miri
 ```
 
 The CodeQL query and its pinned pack are in

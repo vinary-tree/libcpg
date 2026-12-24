@@ -381,8 +381,28 @@ mod with_parser {
         // A future that keeps only integers drops no guard.
         assert_eq!(dropped_by_cancelling(runtime_fixture::plain(3), 1), 0);
 
-        let mut summary = String::new();
-        write!(summary, "{first:03b} {second:03b}").expect("writing to a string");
-        assert_eq!(summary, "011 001");
+        // The same predictions, for Miri to confirm on a standalone
+        // build of the fixture.
+        let mut table_rows = Vec::new();
+        for (cancelled_at, mask) in [("first_await", first), ("second_await", second)] {
+            let mut row = String::new();
+            write!(row, "{cancelled_at}\t{mask:03b}").expect("writing to a string");
+            table_rows.push(row);
+        }
+        // `plain` keeps no variable that needs drop: the facts list none
+        // at its await.
+        let plain_suspension = facts
+            .suspensions()
+            .iter()
+            .position(|point| RUNTIME_SOURCE[point.end_byte..].starts_with(" + doubled"))
+            .expect("the await of `plain` has a suspension fact");
+        assert!(rows.iter().all(|row| row.suspension != plain_suspension));
+        table_rows.push("plain_await\t000".to_owned());
+        check_table(
+            "miri-cancellation.tsv",
+            "cancelled_at\tfacts_dropped\tmiri_dropped\tclass",
+            2,
+            &table_rows,
+        );
     }
 }
