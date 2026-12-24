@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ask independent tools to confirm what the Rust compiler facts say.
 
-    rust_facts_controls.py [--bless] [--work DIR] rustc|codeql|prusti|all
+    rust_facts_controls.py [--bless] [--self-test] [--work DIR] rustc|codeql|prusti|all
 
 Each control has a table under tests/fixtures/rust-facts/controls/. Its
 first columns are derived from the committed fact files by the libcpg test
@@ -20,6 +20,10 @@ codeql   compares the name of each exactly resolved call target with
          CodeQL's static call target
 prusti   proves or refutes that the peers' authorization check holds at
          each deletion, and that negating a guard is refuted
+
+`--self-test` shows that a control can fail. It plants one wrong fact in
+a copy of the table (a copy called a move) and requires the tool to
+contradict it; the committed table is not touched.
 
 A tool that is not installed is reported as SKIPPED. Exit status: 0 when
 every control that ran agrees with its table, 1 otherwise.
@@ -52,10 +56,28 @@ def read_table(name, libcpg_columns):
     return header, rows
 
 
+# The wrong fact a self-test plants, per table: (row index, column, value).
+PLANTED = {}
+# Class counts of the last table settled, for the self-test to read.
+LAST_CLASSES = {}
+
+
+def plant(name, rows):
+    """`rows` with the self-test's wrong fact for table `name`, if any."""
+    if name not in PLANTED:
+        return rows
+    select, column, value = PLANTED[name]
+    index = next(i for i, (libcpg, _) in enumerate(rows) if select(libcpg))
+    libcpg = list(rows[index][0])
+    libcpg[column] = value(libcpg[column])
+    return rows[:index] + [(libcpg, rows[index][1])] + rows[index + 1:]
+
+
 def settle(name, header, rows, tool_columns, bless):
     """Compare the tool's columns with the committed ones, or write them."""
     failed = False
-    classes = {}
+    classes = LAST_CLASSES
+    classes.clear()
     for (libcpg, committed), tool in zip(rows, tool_columns):
         classes[tool[-1].split(":")[0]] = classes.get(tool[-1].split(":")[0], 0) + 1
         if not bless and committed != tool:
@@ -82,6 +104,7 @@ def control_rustc(work, bless):
         print("rustc: SKIPPED (rustc is not installed)")
         return False
     header, rows = read_table("rustc-transfers.tsv", 6)
+    rows = plant("rustc-transfers.tsv", rows)
     source = open(os.path.join(FIXTURES, "place_use.rs"), "rb").read()
     tool = []
     for (start, end, _line, _column, expression, facts), _ in rows:
@@ -283,24 +306,57 @@ def control_prusti(work, bless):
     return settle("prusti-authz.tsv", header, rows, tool, bless) or failed
 
 
+# What each self-test plants: the first row the tool can answer for gets
+# the opposite fact.
+SELF_TESTS = {
+    "rustc": ("rustc-transfers.tsv",
+              (lambda libcpg: libcpg[5] == "copy" and "." in libcpg[4], 5, lambda _: "move")),
+}
+
+
+def self_test(name, control, work):
+    """Plant a wrong fact; the control must report a disagreement."""
+    if name not in SELF_TESTS:
+        print(f"{name}: no self-test")
+        return False
+    table, planted = SELF_TESTS[name]
+    PLANTED[table] = planted
+    LAST_CLASSES.clear()
+    try:
+        failed = control(work, False)
+    finally:
+        del PLANTED[table]
+    if not LAST_CLASSES:
+        return False  # the tool was skipped
+    if failed and LAST_CLASSES.get("disagreement") == 1:
+        print(f"{name}: self-test: the planted wrong fact is reported as a disagreement")
+        return False
+    print(f"{name}: self-test FAILED: the planted wrong fact was not contradicted")
+    return True
+
+
 def main(arguments):
     bless = "--bless" in arguments
+    testing = "--self-test" in arguments
     work = os.path.join(ROOT, "target", "verification", "rust-facts-controls")
     if "--work" in arguments:
         work = os.path.abspath(arguments[arguments.index("--work") + 1])
         del arguments[arguments.index("--work"):arguments.index("--work") + 2]
-    arguments = [argument for argument in arguments if argument != "--bless"]
+    arguments = [a for a in arguments if a not in ("--bless", "--self-test")]
     controls = {"rustc": control_rustc, "codeql": control_codeql, "prusti": control_prusti}
     if len(arguments) != 1 or arguments[0] not in list(controls) + ["all"]:
         print(__doc__, file=sys.stderr)
         return 2
     os.makedirs(work, exist_ok=True)
     chosen = list(controls) if arguments[0] == "all" else arguments
-    failed = [name for name in chosen if controls[name](work, bless)]
+    if testing:
+        failed = [name for name in chosen if self_test(name, controls[name], work)]
+    else:
+        failed = [name for name in chosen if controls[name](work, bless)]
     if failed:
         print("FAILED: " + ", ".join(failed))
         return 1
-    print("rust-facts controls: no disagreement")
+    print("rust-facts controls: " + ("every self-test passed" if testing else "no disagreement"))
     return 0
 
 

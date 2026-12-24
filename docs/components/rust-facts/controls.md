@@ -103,6 +103,11 @@ field moves `pair.right`, `names.first` and `names.last` are moves. Four
 rows are `unsupported`: the fact is on a variable bound by a pattern
 (`Shape::Square(side)`), and a pattern cannot be replaced by a block.
 
+`scripts/rust_facts_controls.py --self-test rustc` shows the control can
+fail: it calls the copy `pair.left` a move in a copy of the table, and
+requires the borrow checker to contradict it. The probe compiles, the
+row is classed `disagreement`, and the self-test passes only then.
+
 The compiler also moves temporaries, such as the result of `a + b`.
 Those are not places a program can name twice, so the test leaves them
 out of the table.
@@ -210,6 +215,9 @@ not counted: only what the cancellation itself drops is compared.
 ```sh
 # The facts side and the runtime control (no external tool):
 cargo test --locked --features rust-facts,lang-rust --lib rustfacts::controls_tests
+
+# Show that a control fails on a planted wrong fact:
+python3 scripts/rust_facts_controls.py --self-test all
 
 # The tool side; a missing tool is reported as SKIPPED:
 python3 scripts/rust_facts_controls.py all
