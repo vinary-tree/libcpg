@@ -293,3 +293,34 @@ cargo run --locked --example rust_facts_refine --features rust-facts,lang-rust
 
 The script fails if a model declaration depends on an assumption or if an
 invariant has no same-named property test.
+
+## Checking the component
+
+One command checks everything the component claims:
+
+```sh
+scripts/verify-rust-facts.sh            # wire crate, formal models, libcpg feature
+scripts/verify-rust-facts.sh --driver   # also the compiler driver (needs nightly-2026-09-03)
+```
+
+| Step | What it runs | What a pass means |
+|---|---|---|
+| `wire-test`, `wire-clippy` | the compiler-free wire crate on stable Rust | the wire and receipt codecs accept and refuse what their models say |
+| `formal` | `scripts/verify-rust-facts-formal.sh` | every Rocq model compiles with no assumptions, is re-checked by `coqchk`, and each of its invariants has a same-named property test and a production anchor |
+| `feature-test` | `cargo test --features rust-facts,lang-rust --lib rustfacts` | ingestion, the joins, the refinement and the control summary hold on generated inputs and on fact files published by the real driver |
+| `example` | `examples/rust_facts_refine.rs` | the worked example runs end to end |
+| `driver-test`, `driver-clippy` | the driver suite on its pinned compiler | the producer still emits what the wire contract describes |
+
+Build output goes to `target/verification/rust-facts` (override with
+`RUST_FACTS_TARGET`). The `formal` step is also a gate of `scripts/verify.sh`.
+
+### Where each part lives
+
+| Part | Location |
+|---|---|
+| Wire and receipt formats | [`rust-facts/wire`](../../../rust-facts/wire/README.md) |
+| Compiler driver | [`rust-facts/driver`](../../../rust-facts/driver/README.md) |
+| libcpg side (ingest, join, refine, control) | `src/rustfacts/` |
+| Formal models | `formal/rocq/RustFacts*.v` |
+| Real driver output used in tests | `tests/fixtures/rust-facts/` |
+| Which analyses benefit | [consumer map](consumer-map.md) |
