@@ -212,6 +212,15 @@ conflicting-borrow findings (H4). Every fact is attached or compiler-only,
 never both (H5). Borrows of different fields name places neither of which
 contains the other, in either order (H6).
 
+[`RustFactsReconcile.v`](rocq/RustFactsReconcile.v) models the report of
+how completely a fact file was joined. The attached facts and the two
+lists of unattached facts add up to the family's facts (M0). An unattached
+fact is listed as having no node exactly when no graph node has its byte
+range, and as not joinable exactly when one does, never both (M1). The two
+lists hold exactly the facts the join left compiler-only (M2). A family is
+complete exactly when that set is empty (M3). The totals of a report are
+the sums over its families (M4).
+
 [`RustFactsChildScan.v`](rocq/RustFactsChildScan.v) models how the driver's
 supervisor lists the child processes of its own process. One pass over the
 per-thread child lists is stable, or observes that a thread exited during

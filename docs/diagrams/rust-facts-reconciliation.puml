@@ -1,0 +1,37 @@
+@startuml
+!include _libcpg-theme.iuml
+
+title How completely a fact file was joined to a graph
+
+start
+:reconcile(graph, facts); <<#C3FAE8>>
+if (graph carries the source\nthe facts describe?) then (no)
+  :JoinRefusal, no partial report; <<#FFC9C9>>
+  stop
+else (yes)
+endif
+:Collect the byte range of every graph node; <<#E5DBFF>>
+repeat
+  :Run the family's join; <<#E5DBFF>>
+  :attached = facts - compiler-only; <<#B2F2BB>>
+  while (compiler-only fact left?) is (yes)
+    if (some node has exactly\nthe fact's byte range?) then (no)
+      :no_node:\ntext the graph does not represent\n(inside a macro call, or generated); <<#F1F3F5>>
+    else (yes)
+      :not_joinable:\na node exists, the join's rule\ndid not accept it; <<#FFF3BF>>
+    endif
+  endwhile (no)
+repeat while (another family?) is (yes) not (no)
+:Reconciliation: one entry per family, and totals; <<#C3FAE8>>
+stop
+
+legend right
+  | Colour | Meaning |
+  | <#E5DBFF> | pairing by byte range |
+  | <#C3FAE8> | verified value, valid for one compilation and one graph |
+  | <#B2F2BB> | fact attached to a graph node |
+  | <#FFF3BF> | unattached: a node has the range |
+  | <#F1F3F5> | unattached: no node has the range |
+  | <#FFC9C9> | typed refusal, nothing returned |
+end legend
+@enduml

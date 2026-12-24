@@ -38,6 +38,7 @@ mod control;
 mod join;
 mod lifetimes;
 mod loans;
+mod reconcile;
 mod refine;
 mod resolution;
 mod store;
@@ -66,6 +67,10 @@ pub use loans::{
     not_send_stored_across_suspensions, place_stored, split_by_different_fields,
     split_by_ended_loans, split_conflicts, LoanFact, LoanJoin, LoanKind, StoredAcrossSuspension,
     StoredJoin, StoredVariableFact,
+};
+pub use reconcile::{
+    classify_unattached, reconcile, reconcile_family, total_attached, total_facts, FactFamily,
+    FamilyReconciliation, Reconciliation, Unattached,
 };
 pub use refine::{
     borrow_check_with_facts, place_capability_graph_with_facts, refine_with_copy_facts,
@@ -97,6 +102,8 @@ mod join_tests;
 mod lifetimes_tests;
 #[cfg(test)]
 mod loans_tests;
+#[cfg(test)]
+mod reconcile_tests;
 #[cfg(test)]
 mod refine_tests;
 #[cfg(test)]
